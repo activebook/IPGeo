@@ -1,0 +1,442 @@
+import 'dart:convert';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:ip_geo_triangulator/main.dart';
+
+ProviderEstimate _estimate({
+  String providerName = 'TestProvider',
+  Color color = Colors.blue,
+  String? ip = '8.8.8.8',
+  String? city,
+  String? region,
+  String? country,
+  double? latitude,
+  double? longitude,
+  int latencyMs = 50,
+  String? error,
+}) {
+  return ProviderEstimate(
+    providerName: providerName,
+    color: color,
+    ip: ip,
+    city: city,
+    region: region,
+    country: country,
+    latitude: latitude,
+    longitude: longitude,
+    latencyMs: latencyMs,
+    error: error,
+  );
+}
+
+void main() {
+  group('Coordinate validation', () {
+    test('rejects (0, 0), NaN, Infinity, null, and out-of-range coordinates', () {
+      expect(_estimate(latitude: 0.0, longitude: 0.0).hasValidCoords, isFalse);
+      expect(_estimate(latitude: 0.0, longitude: 0.0).isSuccess, isFalse);
+      expect(_estimate(latitude: 0.0, longitude: 0.0).latLng, isNull);
+
+      expect(_estimate(latitude: double.nan, longitude: 10.0).hasValidCoords, isFalse);
+      expect(_estimate(latitude: 10.0, longitude: double.infinity).hasValidCoords, isFalse);
+      expect(_estimate(latitude: 91.0, longitude: 0.0).hasValidCoords, isFalse);
+      expect(_estimate(latitude: -90.1, longitude: 0.0).hasValidCoords, isFalse);
+      expect(_estimate(latitude: 0.0, longitude: 180.1).hasValidCoords, isFalse);
+      expect(_estimate(latitude: 0.0, longitude: -180.1).hasValidCoords, isFalse);
+      expect(_estimate(latitude: null, longitude: 10.0).hasValidCoords, isFalse);
+    });
+
+    test('accepts valid coordinates unless error is set', () {
+      final ok = _estimate(latitude: 37.3861, longitude: -122.0839);
+      expect(ok.hasValidCoords, isTrue);
+      expect(ok.isSuccess, isTrue);
+      expect(ok.latLng, isNotNull);
+
+      final withError = _estimate(
+        latitude: 37.3861,
+        longitude: -122.0839,
+        error: 'Rate limited',
+      );
+      expect(withError.hasValidCoords, isTrue);
+      expect(withError.isSuccess, isFalse);
+    });
+  });
+
+  group('IP validation', () {
+    test('accepts empty string, IPv4, IPv6, and IPv4-mapped IPv6', () {
+      expect(IpGeoService.isValidIp(''), isTrue);
+      expect(IpGeoService.isValidIp('8.8.8.8'), isTrue);
+      expect(IpGeoService.isValidIp('1.1.1.1'), isTrue);
+      expect(IpGeoService.isValidIp('2001:4860:4860::8888'), isTrue);
+      expect(IpGeoService.isValidIp('::1'), isTrue);
+      expect(IpGeoService.isValidIp('::ffff:8.8.8.8'), isTrue);
+    });
+
+    test('rejects invalid IP strings and hostnames', () {
+      expect(IpGeoService.isValidIp('999.999.999.999'), isFalse);
+      expect(IpGeoService.isValidIp('google.com'), isFalse);
+      expect(IpGeoService.isValidIp('1.2.3'), isFalse);
+      expect(IpGeoService.isValidIp('2001:::8888'), isFalse);
+      expect(IpGeoService.isValidIp('8.8.8.8/24'), isFalse);
+    });
+  });
+
+  group('LocationConsensus normalization and similarity', () {
+    test('normalizes diacritics and abbreviations', () {
+      expect(LocationConsensus.normalize('São Paulo'), 'sao paulo');
+      expect(LocationConsensus.normalize('Saint-Louis'), 'st louis');
+      expect(LocationConsensus.normalize('Mount View'), 'mt view');
+      expect(LocationConsensus.normalizeCountry('SE'), 'sweden');
+      expect(LocationConsensus.normalizeCountry('CH'), 'switzerland');
+      expect(LocationConsensus.normalizeCountry('IT'), 'italy');
+      expect(LocationConsensus.normalizeCountry('TW'), 'taiwan');
+      expect(LocationConsensus.normalizeCountry('GB'), 'united kingdom');
+      expect(LocationConsensus.normalizeRegion('WA', country: 'US'), 'washington');
+      expect(LocationConsensus.normalizeRegion('NY', country: 'US'), 'new york');
+      expect(LocationConsensus.normalizeRegion('DC', country: 'US'), 'district of columbia');
+    });
+
+    test('does not false-match substrings like virginia/west virginia or niger/nigeria', () {
+      expect(LocationConsensus.areSimilar('virginia', 'west virginia'), isFalse);
+      expect(LocationConsensus.areSimilar('kansas', 'arkansas'), isFalse);
+      expect(LocationConsensus.areSimilar('niger', 'nigeria'), isFalse);
+      expect(LocationConsensus.areSimilar('oman', 'romania'), isFalse);
+      expect(LocationConsensus.areSimilar('india', 'indiana'), isFalse);
+      expect(LocationConsensus.areSimilar('york', 'new york'), isFalse);
+    });
+  });
+
+  group('LocationConsensus grouping and summaries', () {
+    test('merges ISO-2 country and state codes with full names when geographically close', () {
+      final estimates = [
+        _estimate(
+          providerName: 'IPinfo.io',
+          city: 'Mountain View',
+          region: 'California',
+          country: 'US',
+          latitude: 37.3861,
+          longitude: -122.0839,
+        ),
+        _estimate(
+          providerName: 'ipwho.is',
+          city: 'Mountain View',
+          region: 'CA',
+          country: 'United States',
+          latitude: 37.3900,
+          longitude: -122.0812,
+        ),
+        _estimate(
+          providerName: 'ip.guide',
+          city: 'Mountain View',
+          region: null,
+          country: 'United States',
+          latitude: 37.4056,
+          longitude: -122.0775,
+        ),
+      ];
+
+      final groups = LocationConsensus.group(estimates);
+      expect(groups.length, 1);
+      expect(groups.first.providers.length, 3);
+      expect(groups.first.country, 'United States');
+      expect(
+        LocationConsensus.summarize(groups, 3),
+        'Mountain View, California, United States (3/3 agree)',
+      );
+    });
+
+    test('does not merge empty-field estimates across distant coordinates', () {
+      final springfieldIl = _estimate(
+        providerName: 'P1',
+        city: 'Springfield',
+        region: 'Illinois',
+        country: 'United States',
+        latitude: 39.7817,
+        longitude: -89.6501,
+      );
+      final springfieldMoMissingRegion = _estimate(
+        providerName: 'P2',
+        city: 'Springfield',
+        region: null,
+        country: 'United States',
+        latitude: 37.2090,
+        longitude: -93.2923,
+      );
+      final groups = LocationConsensus.group([
+        springfieldIl,
+        springfieldMoMissingRegion,
+      ]);
+      expect(groups.length, 2);
+    });
+
+    test('reports tie, majority, and plurality accurately', () {
+      final tieGroups = [
+        LocationGroup(
+          city: 'Ashburn',
+          region: 'Virginia',
+          country: 'United States',
+          displayLocation: 'Ashburn, Virginia, United States',
+          providers: [
+            _estimate(providerName: 'A', latitude: 39.04, longitude: -77.48),
+            _estimate(providerName: 'B', latitude: 39.04, longitude: -77.48),
+          ],
+        ),
+        LocationGroup(
+          city: 'New York',
+          region: 'New York',
+          country: 'United States',
+          displayLocation: 'New York, New York, United States',
+          providers: [
+            _estimate(providerName: 'C', latitude: 40.71, longitude: -74.00),
+            _estimate(providerName: 'D', latitude: 40.71, longitude: -74.00),
+          ],
+        ),
+      ];
+      expect(
+        LocationConsensus.summarize(tieGroups, 4),
+        'Ashburn, Virginia, United States (2/4 tie)',
+      );
+
+      final pluralityGroups = [
+        LocationGroup(
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          displayLocation: 'Tokyo, Tokyo, Japan',
+          providers: [
+            _estimate(providerName: 'A', latitude: 35.68, longitude: 139.76),
+            _estimate(providerName: 'B', latitude: 35.68, longitude: 139.76),
+          ],
+        ),
+        LocationGroup(
+          city: 'Osaka',
+          region: 'Osaka',
+          country: 'Japan',
+          displayLocation: 'Osaka, Osaka, Japan',
+          providers: [
+            _estimate(providerName: 'C', latitude: 34.69, longitude: 135.50),
+          ],
+        ),
+        LocationGroup(
+          city: 'Singapore',
+          region: '',
+          country: 'Singapore',
+          displayLocation: 'Singapore, Singapore',
+          providers: [
+            _estimate(providerName: 'D', latitude: 1.35, longitude: 103.82),
+          ],
+        ),
+        LocationGroup(
+          city: 'Seoul',
+          region: '',
+          country: 'South Korea',
+          displayLocation: 'Seoul, South Korea',
+          providers: [
+            _estimate(providerName: 'E', latitude: 37.56, longitude: 126.97),
+          ],
+        ),
+      ];
+      expect(
+        LocationConsensus.summarize(pluralityGroups, 5),
+        'Tokyo, Tokyo, Japan (2/5 plurality)',
+      );
+    });
+  });
+
+  group('IpGeoService.lookup with MockClient', () {
+    test('handles IPv6-only self lookup without duplication and rejects (0,0)/placeholders', () async {
+      final mockClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.contains('api.ipify.org')) {
+          return http.Response('unavailable', 500);
+        }
+        if (url.contains('api6.ipify.org')) {
+          return http.Response(jsonEncode({'ip': '2001:db8::1'}), 200);
+        }
+        if (url.contains('ipwho.is')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '2001:db8::1',
+              'success': true,
+              'city': 'Zurich',
+              'region': 'Zurich',
+              'country': 'Switzerland',
+              'latitude': 47.3769,
+              'longitude': 8.5417,
+            }),
+            200,
+          );
+        }
+        if (url.contains('ipinfo.io')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '2001:db8::1',
+              'city': 'Zurich',
+              'region': 'Zurich',
+              'country': 'CH',
+              'loc': '47.3769,8.5417',
+            }),
+            200,
+          );
+        }
+        if (url.contains('get.geojs.io')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '2001:db8::1',
+              'city': 'nil',
+              'region': '-',
+              'country': 'Switzerland',
+              'latitude': '0',
+              'longitude': '0',
+            }),
+            200,
+          );
+        }
+        return http.Response('{"error":"disabled in test"}', 404);
+      });
+
+      final res = await IpGeoService.lookup(client: mockClient);
+      expect(res.detectedIp, '2001:db8::1');
+      expect(res.detectedIpv6, isNull); // Deduplicated when primary is already IPv6
+      expect(res.locationGroups.length, 1);
+      expect(res.locationGroups.first.providers.length, 2);
+      expect(res.consensusSummary, 'Zurich, Zurich, Switzerland (2/2 agree)');
+      expect(
+        res.failedProviders.any(
+          (e) =>
+              e.providerName == 'GeoJS' &&
+              e.error == 'No valid coordinates returned',
+        ),
+        isTrue,
+      );
+    });
+  });
+
+  group('IpGeolocationApp widget smoke test', () {
+    testWidgets('renders detected dual-stack IPs, preserves IPv4/IPv6 switching, and validates search input', (tester) async {
+      final resultV4 = LookupResult(
+        queriedTarget: 'My Public IP',
+        estimates: [
+          _estimate(
+            providerName: 'ipwho.is',
+            ip: '203.0.113.5',
+            city: 'Tokyo',
+            region: 'Tokyo',
+            country: 'Japan',
+            latitude: 35.6762,
+            longitude: 139.6503,
+          ),
+        ],
+        locationGroups: [
+          LocationGroup(
+            city: 'Tokyo',
+            region: 'Tokyo',
+            country: 'Japan',
+            displayLocation: 'Tokyo, Tokyo, Japan',
+            providers: [
+              _estimate(
+                providerName: 'ipwho.is',
+                ip: '203.0.113.5',
+                city: 'Tokyo',
+                region: 'Tokyo',
+                country: 'Japan',
+                latitude: 35.6762,
+                longitude: 139.6503,
+              ),
+            ],
+          ),
+        ],
+        failedProviders: const [],
+        consensusSummary: 'Tokyo, Tokyo, Japan (1/1 agree)',
+        detectedIp: '203.0.113.5',
+        detectedIpv6: '2001:db8::99',
+        selfIpv4: '203.0.113.5',
+        selfIpv6: '2001:db8::99',
+        lookupSeq: 1,
+      );
+
+      final resultV6 = LookupResult(
+        queriedTarget: '2001:db8::99',
+        estimates: [
+          _estimate(
+            providerName: 'ipwho.is',
+            ip: '2001:db8::99',
+            city: 'Osaka',
+            region: 'Osaka',
+            country: 'Japan',
+            latitude: 34.6937,
+            longitude: 135.5023,
+          ),
+        ],
+        locationGroups: [
+          LocationGroup(
+            city: 'Osaka',
+            region: 'Osaka',
+            country: 'Japan',
+            displayLocation: 'Osaka, Osaka, Japan',
+            providers: [
+              _estimate(
+                providerName: 'ipwho.is',
+                ip: '2001:db8::99',
+                city: 'Osaka',
+                region: 'Osaka',
+                country: 'Japan',
+                latitude: 34.6937,
+                longitude: 135.5023,
+              ),
+            ],
+          ),
+        ],
+        failedProviders: const [],
+        consensusSummary: 'Osaka, Osaka, Japan (1/1 agree)',
+        detectedIp: '2001:db8::99',
+        detectedIpv6: null,
+        selfIpv4: '203.0.113.5',
+        selfIpv6: '2001:db8::99',
+        lookupSeq: 2,
+      );
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async {
+            if (customIp == '2001:db8::99') return resultV6;
+            return resultV4;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('IP Geolocation'), findsOneWidget);
+      expect(find.text('203.0.113.5'), findsOneWidget);
+      expect(find.text('2001:db8::99'), findsOneWidget);
+      expect(find.text('Tokyo, Tokyo, Japan (1/1 agree)'), findsOneWidget);
+
+      // Switch to IPv6 and verify IPv4 remains available to switch back
+      await tester.tap(find.text('2001:db8::99'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Osaka, Osaka, Japan (1/1 agree)'), findsOneWidget);
+      expect(find.text('203.0.113.5'), findsOneWidget);
+
+      // Open search bar and test invalid IP error feedback
+      await tester.tap(find.byTooltip('Lookup IP'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'not-an-ip');
+      await tester.tap(find.text('Lookup'));
+      await tester.pump();
+
+      expect(
+        find.text('Invalid IP format. Enter a valid IPv4 or IPv6 address.'),
+        findsOneWidget,
+      );
+    });
+  });
+}

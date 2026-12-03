@@ -1,0 +1,11 @@
+{
+  "name": "IPGeo",
+  "short_name": "IPGeo",
+  "start_url": ".",
+  "display": "standalone",
+  "background_color": "#0B1120",
+  "theme_color": "#38BDF8",
+  "description": "Triangulate IP geolocation across multiple independent providers.",
+  "orientation": "portrait-primary",
+  "prefer_related_applications": false
+}
