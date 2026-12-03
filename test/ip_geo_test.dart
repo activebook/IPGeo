@@ -14,6 +14,8 @@ ProviderEstimate _estimate({
   String? city,
   String? region,
   String? country,
+  String? asn,
+  String? isp,
   double? latitude,
   double? longitude,
   int latencyMs = 50,
@@ -26,6 +28,8 @@ ProviderEstimate _estimate({
     city: city,
     region: region,
     country: country,
+    asn: asn,
+    isp: isp,
     latitude: latitude,
     longitude: longitude,
     latencyMs: latencyMs,
@@ -246,8 +250,36 @@ void main() {
     });
   });
 
+  group('ASN & Owner normalization and consensus', () {
+    test('normalizes integer/string ASNs and splits combined ASN+owner strings', () {
+      expect(IpGeoService.normalizeAsn(15169), 'AS15169');
+      expect(IpGeoService.normalizeAsn('15169'), 'AS15169');
+      expect(IpGeoService.normalizeAsn('as13335'), 'AS13335');
+      expect(IpGeoService.normalizeAsn(0), isNull);
+      expect(IpGeoService.normalizeAsn('-'), isNull);
+
+      final split1 = IpGeoService.splitAsnAndOwner('AS15169 Google LLC');
+      expect(split1.asn, 'AS15169');
+      expect(split1.owner, 'Google LLC');
+
+      final split2 = IpGeoService.splitAsnAndOwner('Cloudflare, Inc.');
+      expect(split2.asn, isNull);
+      expect(split2.owner, 'Cloudflare, Inc.');
+    });
+
+    test('summarizes majority ASN and most common owner name', () {
+      final summary = IpGeoService.summarizeAsn([
+        _estimate(asn: 'AS15169', isp: 'Google LLC'),
+        _estimate(asn: 'AS15169', isp: 'Google LLC'),
+        _estimate(asn: 'AS15169', isp: 'Google'),
+        _estimate(asn: 'AS13335', isp: 'Cloudflare'),
+      ]);
+      expect(summary, 'AS15169 · Google LLC');
+    });
+  });
+
   group('IpGeoService.lookup with MockClient', () {
-    test('handles IPv6-only self lookup without duplication and rejects (0,0)/placeholders', () async {
+    test('handles IPv6-only self lookup without duplication, extracts ASN/owner, and rejects (0,0)/placeholders', () async {
       final mockClient = MockClient((request) async {
         final url = request.url.toString();
         if (url.contains('api.ipify.org')) {
@@ -264,6 +296,7 @@ void main() {
               'city': 'Zurich',
               'region': 'Zurich',
               'country': 'Switzerland',
+              'connection': {'asn': 15169, 'org': 'Google LLC', 'isp': 'Google LLC'},
               'latitude': 47.3769,
               'longitude': 8.5417,
             }),
@@ -277,6 +310,7 @@ void main() {
               'city': 'Zurich',
               'region': 'Zurich',
               'country': 'CH',
+              'org': 'AS15169 Google LLC',
               'loc': '47.3769,8.5417',
             }),
             200,
@@ -304,6 +338,13 @@ void main() {
       expect(res.locationGroups.length, 1);
       expect(res.locationGroups.first.providers.length, 2);
       expect(res.consensusSummary, 'Zurich, Zurich, Switzerland (2/2 agree)');
+      expect(res.asnSummary, 'AS15169 · Google LLC');
+      expect(
+        res.locationGroups.first.providers.every(
+          (e) => e.asn == 'AS15169' && e.isp == 'Google LLC',
+        ),
+        isTrue,
+      );
       expect(
         res.failedProviders.any(
           (e) =>
@@ -316,7 +357,7 @@ void main() {
   });
 
   group('IpGeolocationApp widget smoke test', () {
-    testWidgets('renders detected dual-stack IPs, preserves IPv4/IPv6 switching, and validates search input', (tester) async {
+    testWidgets('renders detected dual-stack IPs, ASN & Owner, preserves IPv4/IPv6 switching, and validates search input', (tester) async {
       final resultV4 = LookupResult(
         queriedTarget: 'My Public IP',
         estimates: [
@@ -326,6 +367,8 @@ void main() {
             city: 'Tokyo',
             region: 'Tokyo',
             country: 'Japan',
+            asn: 'AS2516',
+            isp: 'KDDI CORPORATION',
             latitude: 35.6762,
             longitude: 139.6503,
           ),
@@ -343,6 +386,8 @@ void main() {
                 city: 'Tokyo',
                 region: 'Tokyo',
                 country: 'Japan',
+                asn: 'AS2516',
+                isp: 'KDDI CORPORATION',
                 latitude: 35.6762,
                 longitude: 139.6503,
               ),
@@ -351,6 +396,7 @@ void main() {
         ],
         failedProviders: const [],
         consensusSummary: 'Tokyo, Tokyo, Japan (1/1 agree)',
+        asnSummary: 'AS2516 · KDDI CORPORATION',
         detectedIp: '203.0.113.5',
         detectedIpv6: '2001:db8::99',
         selfIpv4: '203.0.113.5',
@@ -367,6 +413,8 @@ void main() {
             city: 'Osaka',
             region: 'Osaka',
             country: 'Japan',
+            asn: 'AS2516',
+            isp: 'KDDI CORPORATION',
             latitude: 34.6937,
             longitude: 135.5023,
           ),
@@ -384,6 +432,8 @@ void main() {
                 city: 'Osaka',
                 region: 'Osaka',
                 country: 'Japan',
+                asn: 'AS2516',
+                isp: 'KDDI CORPORATION',
                 latitude: 34.6937,
                 longitude: 135.5023,
               ),
@@ -392,6 +442,7 @@ void main() {
         ],
         failedProviders: const [],
         consensusSummary: 'Osaka, Osaka, Japan (1/1 agree)',
+        asnSummary: 'AS2516 · KDDI CORPORATION',
         detectedIp: '2001:db8::99',
         detectedIpv6: null,
         selfIpv4: '203.0.113.5',
@@ -418,6 +469,8 @@ void main() {
       expect(find.text('203.0.113.5'), findsOneWidget);
       expect(find.text('2001:db8::99'), findsOneWidget);
       expect(find.text('Tokyo, Tokyo, Japan (1/1 agree)'), findsOneWidget);
+      expect(find.text('ASN & Owner'), findsOneWidget);
+      expect(find.text('AS2516 · KDDI CORPORATION'), findsWidgets);
 
       // Switch to IPv6 and verify IPv4 remains available to switch back
       await tester.tap(find.text('2001:db8::99'));

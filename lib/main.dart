@@ -58,6 +58,7 @@ class ProviderEstimate {
   final String? city;
   final String? region;
   final String? country;
+  final String? asn;
   final String? isp;
   final String? timezone;
   final double? latitude;
@@ -72,6 +73,7 @@ class ProviderEstimate {
     this.city,
     this.region,
     this.country,
+    this.asn,
     this.isp,
     this.timezone,
     this.latitude,
@@ -86,6 +88,15 @@ class ProviderEstimate {
   bool get isSuccess => error == null && hasValidCoords;
 
   LatLng? get latLng => hasValidCoords ? LatLng(latitude!, longitude!) : null;
+
+  String? get asnOwnerDisplay {
+    final hasAsn = asn != null && asn!.isNotEmpty;
+    final hasOwner = isp != null && isp!.isNotEmpty;
+    if (hasAsn && hasOwner) return '$asn · $isp';
+    if (hasAsn) return asn;
+    if (hasOwner) return isp;
+    return null;
+  }
 
   String get displayLocation {
     final parts = <String>[
@@ -131,6 +142,7 @@ class LookupResult {
   final List<LocationGroup> locationGroups;
   final List<ProviderEstimate> failedProviders;
   final String consensusSummary;
+  final String? asnSummary;
   final String detectedIp;
   final String? detectedIpv6;
   final String? selfIpv4;
@@ -144,6 +156,7 @@ class LookupResult {
     required this.locationGroups,
     required this.failedProviders,
     required this.consensusSummary,
+    this.asnSummary,
     required this.detectedIp,
     this.detectedIpv6,
     this.selfIpv4,
@@ -784,6 +797,93 @@ class IpGeoService {
     return s;
   }
 
+  static String? normalizeAsn(dynamic value) {
+    final cleaned = cleanString(value);
+    if (cleaned == null) return null;
+    final match = RegExp(r'^(?:as)?(\d+)$', caseSensitive: false)
+        .firstMatch(cleaned);
+    if (match != null) {
+      final numPart = match.group(1)!;
+      if (numPart == '0') return null;
+      return 'AS$numPart';
+    }
+    return null;
+  }
+
+  static ({String? asn, String? owner}) splitAsnAndOwner(dynamic value) {
+    final cleaned = cleanString(value);
+    if (cleaned == null) return (asn: null, owner: null);
+    final match = RegExp(r'^(as\d+)\s+(.+)$', caseSensitive: false)
+        .firstMatch(cleaned);
+    if (match != null) {
+      return (
+        asn: normalizeAsn(match.group(1)),
+        owner: cleanString(match.group(2)),
+      );
+    }
+    final onlyAsn = normalizeAsn(cleaned);
+    if (onlyAsn != null) {
+      return (asn: onlyAsn, owner: null);
+    }
+    return (asn: null, owner: cleaned);
+  }
+
+  static String? summarizeAsn(List<ProviderEstimate> estimates) {
+    final asnCounts = <String, int>{};
+    final ownerCountsByAsn = <String, Map<String, ({int count, String raw})>>{};
+    final fallbackOwnerCounts = <String, ({int count, String raw})>{};
+
+    for (final est in estimates) {
+      final asn = est.asn;
+      final owner = est.isp;
+      if (asn != null && asn.isNotEmpty) {
+        asnCounts[asn] = (asnCounts[asn] ?? 0) + 1;
+        if (owner != null && owner.isNotEmpty) {
+          final key = owner.toLowerCase();
+          final map = ownerCountsByAsn.putIfAbsent(asn, () => {});
+          final prev = map[key];
+          map[key] = prev == null
+              ? (count: 1, raw: owner)
+              : (count: prev.count + 1, raw: prev.raw);
+        }
+      } else if (owner != null && owner.isNotEmpty) {
+        final key = owner.toLowerCase();
+        final prev = fallbackOwnerCounts[key];
+        fallbackOwnerCounts[key] = prev == null
+            ? (count: 1, raw: owner)
+            : (count: prev.count + 1, raw: prev.raw);
+      }
+    }
+
+    if (asnCounts.isNotEmpty) {
+      final topAsn = (asnCounts.entries.toList()
+            ..sort((a, b) => b.value.compareTo(a.value)))
+          .first
+          .key;
+      final owners = ownerCountsByAsn[topAsn];
+      if (owners != null && owners.isNotEmpty) {
+        final topOwner = (owners.values.toList()
+              ..sort((a, b) {
+                final cmp = b.count.compareTo(a.count);
+                return cmp != 0 ? cmp : b.raw.length.compareTo(a.raw.length);
+              }))
+            .first
+            .raw;
+        return '$topAsn · $topOwner';
+      }
+      return topAsn;
+    }
+
+    if (fallbackOwnerCounts.isNotEmpty) {
+      return (fallbackOwnerCounts.values.toList()
+            ..sort((a, b) => b.count.compareTo(a.count)))
+          .first
+          .raw;
+    }
+
+    return null;
+  }
+
   static bool isValidCoordinatePair(double? lat, double? lng) {
     if (lat == null || lng == null) return false;
     if (!lat.isFinite || !lng.isFinite) return false;
@@ -807,6 +907,7 @@ class IpGeoService {
     String? city,
     String? region,
     String? country,
+    String? asn,
     String? isp,
     String? timezone,
     double? latitude,
@@ -823,6 +924,7 @@ class IpGeoService {
       city: city,
       region: region,
       country: country,
+      asn: asn,
       isp: isp,
       timezone: timezone,
       latitude: latitude,
@@ -917,6 +1019,7 @@ class IpGeoService {
         failedProviders: failed,
         consensusSummary:
             LocationConsensus.summarize(locationGroups, valid.length),
+        asnSummary: summarizeAsn(valid.isNotEmpty ? valid : estimates),
         detectedIp: detectedIp,
         detectedIpv6: isExternalCustom ? null : dedupedIpv6,
         selfIpv4: selfIpv4,
@@ -980,7 +1083,8 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['region']),
         country: cleanString(data['country']),
-        isp: cleanString(conn?['isp']) ?? cleanString(conn?['org']),
+        asn: normalizeAsn(conn?['asn']),
+        isp: cleanString(conn?['org']) ?? cleanString(conn?['isp']),
         timezone: cleanString(tz?['id']),
         latitude: parseCoord(data['latitude']),
         longitude: parseCoord(data['longitude']),
@@ -1029,6 +1133,7 @@ class IpGeoService {
           error: 'Invalid JSON response',
         );
       }
+      final parsedOrg = splitAsnAndOwner(data['organization']);
       return _validatedEstimate(
         providerName: name,
         color: color,
@@ -1036,7 +1141,8 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['region']),
         country: cleanString(data['country']),
-        isp: cleanString(data['organization_name']),
+        asn: normalizeAsn(data['asn']) ?? parsedOrg.asn,
+        isp: cleanString(data['organization_name']) ?? parsedOrg.owner,
         timezone: cleanString(data['timezone']),
         latitude: parseCoord(data['latitude']),
         longitude: parseCoord(data['longitude']),
@@ -1100,6 +1206,7 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['region']),
         country: cleanString(data['country_name']),
+        asn: normalizeAsn(data['asn']),
         isp: cleanString(data['org']),
         timezone: cleanString(data['timezone']),
         latitude: parseCoord(data['latitude']),
@@ -1156,6 +1263,7 @@ class IpGeoService {
         city: cleanString(data['cityName']),
         region: cleanString(data['regionName']),
         country: cleanString(data['countryName']),
+        asn: normalizeAsn(data['asn']),
         isp: cleanString(data['asnOrganization']),
         timezone: cleanString(data['timeZone']),
         latitude: parseCoord(data['latitude']),
@@ -1220,7 +1328,10 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['region']),
         country: cleanString(data['country']),
-        isp: cleanString(data['isp']) ?? cleanString(data['organization']),
+        asn: normalizeAsn(data['asn']),
+        isp: cleanString(data['asn_organization']) ??
+            cleanString(data['isp']) ??
+            cleanString(data['organization']),
         timezone: cleanString(data['timezone']),
         latitude: parseCoord(data['latitude']),
         longitude: parseCoord(data['longitude']),
@@ -1292,6 +1403,7 @@ class IpGeoService {
       final locParts = (data['loc']?.toString() ?? '').split(',');
       final lat = locParts.length == 2 ? parseCoord(locParts[0]) : null;
       final lng = locParts.length == 2 ? parseCoord(locParts[1]) : null;
+      final parsedOrg = splitAsnAndOwner(data['org']);
       return _validatedEstimate(
         providerName: name,
         color: color,
@@ -1299,7 +1411,8 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['region']),
         country: cleanString(data['country']),
-        isp: cleanString(data['org']),
+        asn: parsedOrg.asn,
+        isp: parsedOrg.owner,
         timezone: cleanString(data['timezone']),
         latitude: lat,
         longitude: lng,
@@ -1365,6 +1478,7 @@ class IpGeoService {
         city: cleanString(data['city_name']),
         region: cleanString(data['region_name']),
         country: cleanString(data['country_name']),
+        asn: normalizeAsn(data['asn']),
         isp: cleanString(data['as']),
         timezone: cleanString(data['time_zone']),
         latitude: parseCoord(data['latitude']),
@@ -1422,6 +1536,7 @@ class IpGeoService {
           error: data['error'].toString(),
         );
       }
+      final asnMap = data['asn'] as Map<String, dynamic>?;
       final company = data['company'] as Map<String, dynamic>?;
       return _validatedEstimate(
         providerName: name,
@@ -1430,7 +1545,10 @@ class IpGeoService {
         city: cleanString(data['city']),
         region: cleanString(data['subdivision']),
         country: cleanString(data['country']),
-        isp: cleanString(company?['name']) ?? cleanString(data['org']),
+        asn: normalizeAsn(asnMap?['asn']),
+        isp: cleanString(company?['name']) ??
+            cleanString(asnMap?['name']) ??
+            cleanString(data['org']),
         timezone: cleanString(data['time_zone']),
         latitude: parseCoord(data['latitude']),
         longitude: parseCoord(data['longitude']),
@@ -1496,7 +1614,8 @@ class IpGeoService {
         city: cleanString(loc?['city']),
         region: cleanString(loc?['state']),
         country: cleanString(loc?['country']),
-        isp: cleanString(isp?['isp']) ?? cleanString(isp?['org']),
+        asn: normalizeAsn(isp?['asn']),
+        isp: cleanString(isp?['org']) ?? cleanString(isp?['isp']),
         timezone: cleanString(loc?['timezone']),
         latitude: parseCoord(loc?['latitude']),
         longitude: parseCoord(loc?['longitude']),
@@ -1555,7 +1674,7 @@ class IpGeoService {
       }
       final loc = data['location'] as Map<String, dynamic>?;
       final net = data['network'] as Map<String, dynamic>?;
-      final asn = net?['autonomous_system'] as Map<String, dynamic>?;
+      final asnMap = net?['autonomous_system'] as Map<String, dynamic>?;
       return _validatedEstimate(
         providerName: name,
         color: color,
@@ -1563,7 +1682,9 @@ class IpGeoService {
         city: cleanString(loc?['city']),
         region: null,
         country: cleanString(loc?['country']),
-        isp: cleanString(asn?['organization']),
+        asn: normalizeAsn(asnMap?['asn']),
+        isp: cleanString(asnMap?['organization']) ??
+            cleanString(asnMap?['name']),
         timezone: cleanString(loc?['timezone']),
         latitude: parseCoord(loc?['latitude']),
         longitude: parseCoord(loc?['longitude']),
@@ -1887,6 +2008,14 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           value: result.consensusSummary,
           icon: Icons.verified_user,
         ),
+        if (result.asnSummary != null) ...[
+          const SizedBox(height: 10),
+          _StatTile(
+            label: 'ASN & Owner',
+            value: result.asnSummary!,
+            icon: Icons.router,
+          ),
+        ],
       ],
     );
   }
@@ -2034,8 +2163,23 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                             est.providerName,
                             style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
-                          subtitle: Text(
-                            '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}',
+                          subtitle: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}',
+                              ),
+                              if (est.asnOwnerDisplay != null)
+                                Text(
+                                  est.asnOwnerDisplay!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Color(0xFF94A3B8),
+                                  ),
+                                ),
+                            ],
                           ),
                           trailing: Text(
                             '${est.latencyMs} ms',
