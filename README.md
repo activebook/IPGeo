@@ -1,6 +1,11 @@
-# IP Geo Triangulator (Flutter Web & Android)
+# IPGeo (Flutter Web & Android)
 
-A cross-platform Flutter application for **Android** and **Web** that estimates and visualizes an IP address's geolocation by querying 10 independent HTTPS IP geolocation providers (`ipwho.is`, `GeoJS`, `ipapi.co`, `FreeIPAPI`, `IP.SB`, `IPinfo.io`, `IP2Location.io`, `IPLocate.io`, `IPQuery.io`, and `ip.guide`), grouping agreeing results by normalized location and geographic proximity, and plotting provider markers on interactive maps.
+A cross-platform Flutter application for **Android** and **Web** that estimates and visualizes an IP address's geolocation, ASN, and network owner by querying 10 independent HTTPS IP geolocation providers (`ipwho.is`, `GeoJS`, `ipapi.co`, `FreeIPAPI`, `IP.SB`, `IPinfo.io`, `IP2Location.io`, `IPLocate.io`, `IPQuery.io`, and `ip.guide`), grouping agreeing results by normalized location and geographic proximity, and plotting provider markers on interactive maps.
+
+## Live Web & Android Releases
+
+- **Live Web App (GitHub Pages)**: Automatically built and deployed on every push to `main` via [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml).
+- **Android APK Releases**: Pushing a version tag (e.g., `v1.0.0`) or triggering **Release Android APK** from the Actions tab runs [`.github/workflows/release.yml`](.github/workflows/release.yml) and publishes `IPGeo-<tag>.apk` + `.sha256` directly to **GitHub Releases**.
 
 ## Run Locally
 

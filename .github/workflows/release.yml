@@ -1,0 +1,96 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0). Leave blank to use v<pubspec version>."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release_apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run tests
+        run: flutter test
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: bash
+        run: |
+          PUB_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          VER_NAME="${PUB_VER%%+*}"
+          VER_CODE="${PUB_VER#*+}"
+          if [ "$VER_CODE" = "$PUB_VER" ]; then
+            VER_CODE="1"
+          fi
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${VER_NAME}"
+          fi
+
+          BUILD_NAME="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "build_name=${BUILD_NAME}" >> "$GITHUB_OUTPUT"
+          echo "build_number=${VER_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Android Release APK
+        run: |
+          flutter build apk --release \
+            --build-name="${{ steps.meta.outputs.build_name }}" \
+            --build-number="${{ steps.meta.outputs.build_number }}"
+
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/IPGeo-${TAG}.apk"
+          (cd dist && sha256sum "IPGeo-${TAG}.apk" > "IPGeo-${TAG}.apk.sha256")
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "dist/IPGeo-${TAG}.apk" \
+              "dist/IPGeo-${TAG}.apk.sha256" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "dist/IPGeo-${TAG}.apk" \
+              "dist/IPGeo-${TAG}.apk.sha256" \
+              --title "IPGeo ${TAG}" \
+              --generate-notes
+          fi
