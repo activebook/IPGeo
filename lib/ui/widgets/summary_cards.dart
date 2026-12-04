@@ -400,25 +400,7 @@ class LatencyStatusRow extends StatelessWidget {
 
     final v = verification;
     if (v == null) {
-      return Align(
-        key: const ValueKey('idle'),
-        alignment: Alignment.centerLeft,
-        child: TextButton(
-          style: TextButton.styleFrom(
-            foregroundColor: const Color(0xFF166534),
-            visualDensity: VisualDensity.compact,
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            minimumSize: Size.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            textStyle: const TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          onPressed: onVerify,
-          child: const Text('Verify by latency'),
-        ),
-      );
+      return const SizedBox.shrink(key: ValueKey('idle'));
     }
 
     switch (v.outcome) {

@@ -2161,7 +2161,7 @@ void main() {
       );
     });
 
-    testWidgets('supports manual Verify by latency, Retry on unavailable, Anycast, Inconclusive, and cancels stale verification on new lookup', (tester) async {
+    testWidgets('hides latency footer when there is no conflict, and supports Retry on unavailable, Anycast, Inconclusive, and cancels stale verification on conflict lookups', (tester) async {
       final slowVerifyCompleter = Completer<LatencyVerification>();
       var callCount = 0;
 
@@ -2191,6 +2191,45 @@ void main() {
         );
       }
 
+      LookupResult makeConflictResult(String ip, int seq) {
+        final ests = [
+          _estimate(
+            providerName: 'GeoJS',
+            ip: ip,
+            city: 'Tokyo',
+            region: 'Tokyo',
+            country: 'Japan',
+            asn: 'AS206264',
+            isp: 'Amarutu Technology Ltd',
+            latitude: 35.6762,
+            longitude: 139.6503,
+          ),
+          _estimate(
+            providerName: 'ipwho.is',
+            ip: ip,
+            city: 'Orem',
+            region: 'Utah',
+            country: 'United States',
+            asn: 'AS206264',
+            isp: 'InterLIR',
+            latitude: 40.2972,
+            longitude: -111.6705,
+          ),
+        ];
+        final groups = LocationConsensus.group(ests);
+        return LookupResult(
+          queriedTarget: ip,
+          estimates: ests,
+          locationGroups: groups,
+          failedProviders: const [],
+          consensusSummary: LocationConsensus.summarize(groups, ests.length),
+          asnSummary: 'AS206264 · Amarutu Technology Ltd',
+          detectedIp: ip,
+          isCustomLookup: true,
+          lookupSeq: seq,
+        );
+      }
+
       await tester.pumpWidget(
         IpGeolocationApp(
           splashDuration: Duration.zero,
@@ -2202,9 +2241,12 @@ void main() {
             String? knownIpv6,
           }) async {
             final ip = (customIp == null || customIp.isEmpty)
-                ? '108.165.201.139'
+                ? '198.51.100.42'
                 : customIp;
-            return makeSingleResult(ip, lookupSeq);
+            if (ip == '198.51.100.42') {
+              return makeSingleResult(ip, lookupSeq);
+            }
+            return makeConflictResult(ip, lookupSeq);
           },
           latencyVerifyFn: (ip, groups) {
             callCount++;
@@ -2216,7 +2258,10 @@ void main() {
                 LatencyVerification(
                   ip: ip,
                   outcome: LatencyOutcome.anycast,
-                  verdictsByGroupIndex: const {0: ClusterVerdict.anycast},
+                  verdictsByGroupIndex: const {
+                    0: ClusterVerdict.anycast,
+                    1: ClusterVerdict.anycast,
+                  },
                   bestEvidence: const ProbeEvidence(
                     city: 'Tokyo',
                     country: 'JP',
@@ -2228,12 +2273,31 @@ void main() {
               );
             }
             if (ip == '9.9.9.9') {
+              if (callCount == 3) {
+                return Future.value(
+                  LatencyVerification(
+                    ip: ip,
+                    outcome: LatencyOutcome.rateLimited,
+                    verdictsByGroupIndex: const {},
+                    ruledOutCount: 0,
+                    measuredAt: DateTime.now(),
+                  ),
+                );
+              }
               return Future.value(
                 LatencyVerification(
                   ip: ip,
-                  outcome: LatencyOutcome.rateLimited,
-                  verdictsByGroupIndex: const {},
-                  ruledOutCount: 0,
+                  outcome: LatencyOutcome.verified,
+                  verdictsByGroupIndex: const {
+                    0: ClusterVerdict.verified,
+                    1: ClusterVerdict.ruledOut,
+                  },
+                  bestEvidence: const ProbeEvidence(
+                    city: 'Tokyo',
+                    country: 'JP',
+                    minRttMs: 6.4,
+                  ),
+                  ruledOutCount: 1,
                   measuredAt: DateTime.now(),
                 ),
               );
@@ -2253,18 +2317,22 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Single cluster settles without auto-trigger, offering manual Verify by latency button
+      // Single cluster settles cleanly with neither auto-trigger nor manual button
       expect(callCount, 0);
-      final manualBtn = find.text('Verify by latency');
-      expect(manualBtn, findsOneWidget);
+      expect(find.text('Verify by latency'), findsNothing);
+      expect(find.byType(LatencyStatusRow), findsNothing);
 
-      await tester.tap(manualBtn);
-      await tester.pump();
-      expect(find.text('Verifying by latency…'), findsOneWidget);
-
-      // Start a new lookup (1.1.1.1) while first verification is still in flight
+      // Start a conflicting lookup (108.165.201.139) -> auto-verifies
       await tester.tap(find.byTooltip('Lookup IP'));
       await tester.pump(const Duration(milliseconds: 250));
+      await tester.enterText(find.byType(TextField), '108.165.201.139');
+      await tester.tap(find.text('Lookup'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(callCount, 1);
+      expect(find.text('Verifying by latency…'), findsOneWidget);
+
+      // Start a new conflicting lookup (1.1.1.1) while first verification is still in flight
       await tester.enterText(find.byType(TextField), '1.1.1.1');
       await tester.tap(find.text('Lookup'));
       await tester.pumpAndSettle();
@@ -2293,25 +2361,24 @@ void main() {
         ),
         findsOneWidget,
       );
-      expect(find.text('Verify by latency'), findsOneWidget);
-      await tester.tap(find.text('Verify by latency'));
-      await tester.pumpAndSettle();
       expect(find.text('Anycast · location varies by viewer'), findsOneWidget);
 
-      // 9.9.9.9 -> rateLimited shows Retry button
+      // 9.9.9.9 -> rateLimited shows Retry button, and Retry re-runs verification cleanly
       await tester.enterText(find.byType(TextField), '9.9.9.9');
       await tester.tap(find.text('Lookup'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Verify by latency'));
-      await tester.pumpAndSettle();
       expect(find.text('Latency check unavailable'), findsOneWidget);
       expect(find.text('Retry'), findsOneWidget);
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Verified · Tokyo probe 6.4 ms · 1 cluster ruled out'),
+        findsOneWidget,
+      );
 
       // 8.8.4.4 -> pingBlocked inconclusive message
       await tester.enterText(find.byType(TextField), '8.8.4.4');
       await tester.tap(find.text('Lookup'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Verify by latency'));
       await tester.pumpAndSettle();
       expect(
         find.text('Latency check inconclusive (ping blocked)'),

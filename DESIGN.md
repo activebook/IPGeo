@@ -153,7 +153,7 @@ Verification only runs **after Stage 3 (settled)**, so it never delays first pai
 
 | State | Row content | Visual |
 | :--- | :--- | :--- |
-| Not needed (auto) | Hidden, but a text button `Verify by latency` (`#166534` dark green, `12px`) is available | — |
+| Not needed (no conflict) | Footer hidden completely (no divider, no manual button) | — |
 | Verifying | `Verifying by latency…` | Shimmer pill (reuse skeleton shimmer gradient), no spinner |
 | Verified | `✓ Verified · Tokyo probe 7.7 ms` | `#16A34A` check icon + text `#166534` |
 | Conflict resolved | `✓ Verified · Tokyo probe 7.7 ms · 1 cluster ruled out` | same as Verified |
@@ -161,7 +161,7 @@ Verification only runs **after Stage 3 (settled)**, so it never delays first pai
 | Unverifiable | `Latency check inconclusive (ping blocked)` | `Icons.help_outline`, `#64748B` |
 | Rate limited / offline | `Latency check unavailable` + `Retry` text button | `#64748B` |
 
-- **Auto-trigger** only when the settled result has a **geographic conflict**: at least two clusters whose anchors are `> 500 km` apart. Otherwise the user can tap `Verify by latency` manually.
+- **Auto-trigger only** when the settled result has a **geographic conflict**: at least two clusters whose anchors are `> 500 km` apart. When clusters agree or lie within `500 km`, no latency verification is needed or shown.
 - **Animation**: state changes cross-fade with `AnimatedSwitcher` (`200 ms`); cluster cards re-order with no remount (keys unchanged).
 
 ### 7.4 Cluster Card Badges
@@ -220,4 +220,4 @@ Every provider answer is compared along the 3-level hierarchy `Country → Regio
 1. Seven providers answer `Phoenix, Arizona, United States` (mixing `AZ`/`Arizona`, `US`/`United States`). Phase 1 merges all seven into **one card**, `Providers (7)`.
 2. Unweighted pin vote: `33.4484, -112.0740` (4 providers) beats `37.7510, -97.8220` (3 providers). The pin lands in downtown Phoenix.
 3. The map frames and plots the 4 Phoenix pins cleanly; all 7 providers remain listed in the card with their normal rows and trust glyphs.
-4. Headline: `Phoenix, Arizona, United States (7/7 agree)`, confidence **High**. No false conflict card, no spurious `Ruled out` badge, and manual `Verify by latency` probes Phoenix (`8.9 ms`).
+4. Headline: `Phoenix, Arizona, United States (7/7 agree)`, confidence **High**. No false conflict card, no spurious `Ruled out` badge, and no unnecessary latency footer.

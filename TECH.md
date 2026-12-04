@@ -282,7 +282,7 @@ Motivation and UX: see DESIGN §7. Implementation contract:
 **Algorithm**:
 1. **Trigger** (orchestrated in `home_page.dart`, *not* inside `lookupStream`, so `lookup()`/streaming semantics stay untouched):
    - Only after `LookupResult.isComplete == true`, only for public IPs, only when `locationGroups.length >= 2` with a conflict (`> 500 km`) → **auto**.
-   - Otherwise expose a manual `Verify by latency` action (DESIGN §7.3).
+   - Otherwise keep the latency status footer hidden (`_verifyingLatency || result.verification != null`), keeping `Retry` only when a conflict auto-verification hits `rateLimited` or `failed`.
    - Skip entirely when the in-memory cache has a result for the same IP `< 30 min` old (`Map<String, LatencyVerification>` keyed by IP).
 2. **Candidate selection**: up to **3** top-ranked groups whose anchors are mutually `> 500 km` apart.
 3. **Measurement** (one POST for all candidates):

@@ -705,7 +705,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     final canShowLatencyRow = result.isComplete &&
         hasGroups &&
         IpGeoService.isValidIp(result.detectedIp) &&
-        !IpGeoService.isPrivateOrReservedIp(result.detectedIp);
+        !IpGeoService.isPrivateOrReservedIp(result.detectedIp) &&
+        (_verifyingLatency || result.verification != null);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
