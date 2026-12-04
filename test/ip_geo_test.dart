@@ -279,6 +279,26 @@ void main() {
     });
   });
 
+  group('Error message sanitization', () {
+    test('strips URI details and exception prefixes from network errors', () {
+      final ex = http.ClientException(
+        'Failed to fetch',
+        Uri.parse('https://api.ip2location.io/?ip=2a09%3Abac5%3A6248%3A3141%3A%3A4e8%3A58'),
+      );
+      expect(IpGeoService.formatError(ex), 'Failed to fetch');
+      expect(
+        IpGeoService.formatError(TimeoutException('Future not completed')),
+        'Request timed out',
+      );
+      expect(
+        IpGeoService.formatError(
+          'SocketException: Connection refused, uri=https://ipwho.is/8.8.8.8',
+        ),
+        'Connection refused',
+      );
+    });
+  });
+
   group('IpGeoService.lookup with MockClient', () {
     test('handles IPv6-only self lookup without duplication, extracts ASN/owner, and rejects (0,0)/placeholders', () async {
       final mockClient = MockClient((request) async {
@@ -647,7 +667,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('skeleton')), findsNothing);
-      expect(find.text('AS15169 · Google LLC'), findsWidgets);
+      expect(find.text('AS15169 · Google LLC'), findsOneWidget);
+      expect(
+        find.text('37.3861, -122.0839 · AS15169 · Google LLC'),
+        findsOneWidget,
+      );
     });
   });
 }

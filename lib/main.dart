@@ -892,6 +892,24 @@ class IpGeoService {
     return null;
   }
 
+  static String formatError(Object error) {
+    if (error is TimeoutException) {
+      return 'Request timed out';
+    }
+    var msg = error.toString().trim();
+    msg = msg.replaceFirst(
+      RegExp(r'^(ClientException|SocketException|HandshakeException):\s*'),
+      '',
+    );
+    msg = msg.replaceAll(RegExp(r',?\s*\buri=.*$'), '');
+    msg = msg.replaceAll(RegExp(r'https?://\S+'), '');
+    msg = msg.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    if (msg.endsWith(',')) {
+      msg = msg.substring(0, msg.length - 1).trim();
+    }
+    return msg.isEmpty ? 'Failed to fetch' : msg;
+  }
+
   static bool isValidCoordinatePair(double? lat, double? lng) {
     if (lat == null || lng == null) return false;
     if (!lat.isFinite || !lng.isFinite) return false;
@@ -1104,7 +1122,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1162,7 +1180,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1227,7 +1245,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1284,7 +1302,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1351,7 +1369,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1432,7 +1450,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1499,7 +1517,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1568,7 +1586,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1635,7 +1653,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -1704,7 +1722,7 @@ class IpGeoService {
         providerName: name,
         color: color,
         latencyMs: sw.elapsedMilliseconds,
-        error: e.toString(),
+        error: formatError(e),
       );
     }
   }
@@ -2210,6 +2228,16 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                   ),
                   ExpansionTile(
                     initiallyExpanded: true,
+                    dense: true,
+                    minTileHeight: 36,
+                    visualDensity: const VisualDensity(vertical: -3),
+                    tilePadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 0,
+                    ),
+                    childrenPadding: const EdgeInsets.only(bottom: 4),
+                    shape: const Border(),
+                    collapsedShape: const Border(),
                     title: Text(
                       'Providers (${group.providers.length})',
                       style: const TextStyle(
@@ -2221,32 +2249,33 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                       for (final est in group.providers)
                         ListTile(
                           dense: true,
+                          visualDensity: const VisualDensity(vertical: -3),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 0,
+                          ),
+                          minLeadingWidth: 20,
                           leading: Icon(
                             Icons.check_circle,
                             color: est.color,
-                            size: 18,
+                            size: 16,
                           ),
                           title: Text(
                             est.providerName,
-                            style: const TextStyle(fontWeight: FontWeight.w600),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                          subtitle: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}',
-                              ),
-                              if (est.asnOwnerDisplay != null)
-                                Text(
-                                  est.asnOwnerDisplay!,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0xFF94A3B8),
-                                  ),
-                                ),
-                            ],
+                          subtitle: Text(
+                            '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}'
+                            '${est.asnOwnerDisplay != null ? ' · ${est.asnOwnerDisplay}' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Color(0xFF94A3B8),
+                            ),
                           ),
                           trailing: Text(
                             '${est.latencyMs} ms',
@@ -2268,14 +2297,25 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             clipBehavior: Clip.antiAlias,
             child: ExpansionTile(
               initiallyExpanded: locationGroups.isEmpty,
+              dense: true,
+              minTileHeight: 36,
+              visualDensity: const VisualDensity(vertical: -3),
+              tilePadding: const EdgeInsets.symmetric(
+                horizontal: 14,
+                vertical: 0,
+              ),
+              childrenPadding: const EdgeInsets.only(bottom: 4),
+              shape: const Border(),
+              collapsedShape: const Border(),
               leading: const Icon(
                 Icons.error_outline,
+                size: 18,
                 color: Color(0xFFFCA5A5),
               ),
               title: Text(
                 'Unavailable (${result.failedProviders.length})',
                 style: const TextStyle(
-                  fontSize: 13,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -2283,10 +2323,23 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                 for (final est in result.failedProviders)
                   ListTile(
                     dense: true,
-                    title: Text(est.providerName),
+                    visualDensity: const VisualDensity(vertical: -3),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 0,
+                    ),
+                    title: Text(
+                      est.providerName,
+                      style: const TextStyle(fontSize: 13),
+                    ),
                     subtitle: Text(
                       est.error ?? 'Unavailable',
-                      style: const TextStyle(color: Color(0xFFFCA5A5)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFFFCA5A5),
+                      ),
                     ),
                     trailing: Text(
                       '${est.latencyMs} ms',
@@ -2837,15 +2890,15 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
             ],
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            child: _ShimmerBox(t: t, width: 104, height: 12, radius: 6),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            child: _ShimmerBox(t: t, width: 96, height: 11, radius: 5),
           ),
           for (var i = 0; i < 4; i++)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
               child: Row(
                 children: [
-                  _ShimmerBox(t: t, width: 18, height: 18, radius: 9),
+                  _ShimmerBox(t: t, width: 16, height: 16, radius: 8),
                   const SizedBox(width: 14),
                   Expanded(
                     child: Column(
@@ -2853,19 +2906,17 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
                       children: [
                         _ShimmerBox(
                           t: t,
-                          width: 90 + (i % 3) * 20,
+                          width: 85 + (i % 3) * 20,
                           height: 12,
                           radius: 6,
                         ),
-                        const SizedBox(height: 6),
-                        _ShimmerBox(t: t, width: 140, height: 10, radius: 5),
-                        const SizedBox(height: 4),
-                        _ShimmerBox(t: t, width: 165, height: 10, radius: 5),
+                        const SizedBox(height: 5),
+                        _ShimmerBox(t: t, width: 195, height: 10, radius: 5),
                       ],
                     ),
                   ),
                   const SizedBox(width: 12),
-                  _ShimmerBox(t: t, width: 42, height: 11, radius: 5),
+                  _ShimmerBox(t: t, width: 40, height: 10, radius: 5),
                 ],
               ),
             ),
