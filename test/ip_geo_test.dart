@@ -164,12 +164,12 @@ void main() {
       expect(options.initialCenter.longitude.abs(), greaterThan(179.0));
 
       final emptyOptions = buildClusterMapOptions(
-        LocationGroup(
+        const LocationGroup(
           city: '',
           region: '',
           country: '',
           displayLocation: 'Unknown',
-          providers: const [],
+          providers: [],
         ),
       );
       expect(emptyOptions.initialZoom, 2);
@@ -304,7 +304,7 @@ void main() {
       ]);
       expect(
         LocationConsensus.summarize(tieGroups, 4),
-        'Ashburn, Virginia, United States (2/4 tie)',
+        'Ashburn, Virginia, United States (2/4 · tie)',
       );
 
       final pluralityGroups = [
@@ -348,7 +348,7 @@ void main() {
       ];
       expect(
         LocationConsensus.summarize(pluralityGroups, 5),
-        'Tokyo, Tokyo, Japan (2/5 plurality)',
+        'Tokyo, Tokyo, Japan (2/5 · weighted plurality)',
       );
     });
   });
@@ -576,6 +576,23 @@ void main() {
             200,
           );
         }
+        if (url.contains('ip-api.com')) {
+          return http.Response(
+            jsonEncode({
+              'status': 'success',
+              'query': '8.8.8.8',
+              'city': 'Mountain View',
+              'regionName': 'California',
+              'country': 'United States',
+              'as': 'AS15169 Google LLC',
+              'org': 'Google LLC',
+              'isp': 'Google LLC',
+              'lat': 37.3861,
+              'lon': -122.0839,
+            }),
+            200,
+          );
+        }
         return http.Response('not found', 404);
       });
 
@@ -583,6 +600,7 @@ void main() {
         client: mockClient,
         knownIpv6: '2001:db8::stale',
       );
+      final expectedCount = ProviderProfiles.active.length;
       expect(res.detectedIp, '8.8.8.8');
       expect(res.selfIpv4, '8.8.8.8');
       expect(res.selfIpv6, '2001:4860:4860::8888');
@@ -593,18 +611,21 @@ void main() {
             'groups=${res.locationGroups.map((g) => '${g.displayLocation}:${g.providers.map((p) => p.providerName).toList()}').toList()} '
             'failed=${res.failedProviders.map((f) => '${f.providerName}:${f.error}').toList()}',
       );
-      expect(res.locationGroups.first.providers.length, 9);
+      expect(res.locationGroups.first.providers.length, expectedCount - 1);
       expect(res.failedProviders.length, 1);
       expect(res.failedProviders.first.providerName, 'IPQuery.io');
       expect(res.failedProviders.first.error, 'Rate limit exceeded');
-      expect(res.consensusSummary, 'Mountain View, California, United States (9/9 agree)');
+      expect(
+        res.consensusSummary,
+        'Mountain View, California, United States (${expectedCount - 1}/${expectedCount - 1} agree)',
+      );
       expect(res.asnSummary, 'AS15169 · Google LLC');
 
-      // Every geolocation provider must have received explicit 8.8.8.8 target
+      // Every active geolocation provider must have received explicit 8.8.8.8 target
       final providerRequests = requestedUrls
           .where((u) => !u.contains('ipify.org'))
           .toList();
-      expect(providerRequests.length, 10);
+      expect(providerRequests.length, expectedCount);
       expect(providerRequests.every((u) => u.contains('8.8.8.8')), isTrue);
     });
 
@@ -1193,7 +1214,7 @@ void main() {
       expect(snapshots.first.locationGroups.length, 1);
       expect(snapshots.first.locationGroups.first.providers.length, 1);
 
-      // Resolve remaining 8 providers rapidly inside one burst
+      // Resolve remaining active providers rapidly inside one burst
       final validHosts = [
         ('get.geojs.io', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country': 'United States', 'organization': 'AS15169 Google LLC', 'latitude': '37.3861', 'longitude': '-122.0839'}),
         ('ipapi.co', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country_name': 'United States', 'asn': 'AS15169', 'org': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
@@ -1203,6 +1224,7 @@ void main() {
         ('iplocate.io', {'ip': '8.8.8.8', 'city': 'Mountain View', 'subdivision': 'California', 'country': 'United States', 'asn': 'AS15169', 'org': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
         ('api.ipquery.io', {'ip': '8.8.8.8', 'location': {'city': 'Mountain View', 'state': 'California', 'country': 'United States', 'latitude': 37.3861, 'longitude': -122.0839}, 'isp': {'asn': 'AS15169', 'org': 'Google LLC'}}),
         ('ip.guide', {'ip': '8.8.8.8', 'location': {'city': 'Mountain View', 'country': 'United States', 'latitude': 37.3861, 'longitude': -122.0839}, 'network': {'autonomous_system': {'asn': 15169, 'organization': 'Google LLC'}}}),
+        ('ip-api.com', {'status': 'success', 'query': '8.8.8.8', 'city': 'Mountain View', 'regionName': 'California', 'country': 'United States', 'as': 'AS15169 Google LLC', 'lat': 37.3861, 'lon': -122.0839}),
       ];
       for (final (host, body) in validHosts) {
         completerFor(host).complete(http.Response(jsonEncode(body), 200));
@@ -1211,10 +1233,11 @@ void main() {
       await done.future;
       await sub.cancel();
 
+      final expectedTotal = ProviderProfiles.active.length;
       expect(snapshots.last.isComplete, isTrue);
-      expect(snapshots.last.completedProviders, 10);
-      expect(snapshots.last.totalProviders, 10);
-      expect(snapshots.last.locationGroups.first.providers.length, 9);
+      expect(snapshots.last.completedProviders, expectedTotal);
+      expect(snapshots.last.totalProviders, expectedTotal);
+      expect(snapshots.last.locationGroups.first.providers.length, expectedTotal - 1);
       expect(snapshots.last.failedProviders.length, 1);
     });
 
@@ -1393,6 +1416,906 @@ void main() {
       expect(find.text('No geolocation coordinates available.'), findsOneWidget);
       expect(find.text('Unavailable (1)'), findsOneWidget);
       expect(find.text('Request timed out').hitTestable(), findsOneWidget);
+    });
+  });
+
+  group('ProviderProfiles & trust-weighted consensus', () {
+    tearDown(() {
+      ProviderProfiles.debugOverridePlatformIsWeb = null;
+    });
+
+    test('exposes 10 Web providers without ip-api.com and 11 Android providers with ip-api.com', () {
+      ProviderProfiles.debugOverridePlatformIsWeb = true;
+      final web = ProviderProfiles.active;
+      expect(web.length, 10);
+      expect(web.any((p) => p.name == 'ip-api.com'), isFalse);
+
+      ProviderProfiles.debugOverridePlatformIsWeb = false;
+      final android = ProviderProfiles.active;
+      expect(android.length, 11);
+      expect(android.any((p) => p.name == 'ip-api.com'), isTrue);
+
+      for (final highName in ['ip-api.com', 'IP.SB', 'GeoJS', 'ip.guide']) {
+        expect(ProviderProfiles.weightOf(highName), 3.0);
+        expect(ProviderProfiles.isHighTrust(highName), isTrue);
+      }
+      for (final stdName in ['ipwho.is', 'ipapi.co', 'FreeIPAPI', 'IPinfo.io']) {
+        expect(ProviderProfiles.weightOf(stdName), 1.0);
+        expect(ProviderProfiles.isHighTrust(stdName), isFalse);
+      }
+      expect(ProviderProfiles.weightOf('UnknownSource'), 1.0);
+      expect(ProviderProfiles.isHighTrust('UnknownSource'), isFalse);
+    });
+
+    test('weights 4 high-trust Tokyo estimates over 5 standard Utah estimates and handles ties', () {
+      final leasedEstimates = [
+        for (final name in ['ip-api.com', 'IP.SB', 'GeoJS', 'ip.guide'])
+          _estimate(
+            providerName: name,
+            ip: '108.165.201.139',
+            city: 'Tokyo',
+            region: 'Tokyo',
+            country: 'Japan',
+            asn: 'AS206264',
+            isp: 'Amarutu Technology Ltd',
+            latitude: 35.6762,
+            longitude: 139.6503,
+          ),
+        for (final name in [
+          'ipwho.is',
+          'ipapi.co',
+          'FreeIPAPI',
+          'IPinfo.io',
+          'IP2Location.io',
+        ])
+          _estimate(
+            providerName: name,
+            ip: '108.165.201.139',
+            city: 'Orem',
+            region: 'Utah',
+            country: 'United States',
+            asn: 'AS206264',
+            isp: 'InterLIR',
+            latitude: 40.2972,
+            longitude: -111.6705,
+          ),
+      ];
+
+      final groups = LocationConsensus.group(leasedEstimates);
+      expect(groups.length, 2);
+      expect(groups.first.displayLocation, 'Tokyo, Tokyo, Japan');
+      expect(groups.first.totalWeight, 12.0);
+      expect(groups[1].displayLocation, 'Orem, Utah, United States');
+      expect(groups[1].totalWeight, 5.0);
+
+      expect(
+        LocationConsensus.summarize(groups, leasedEstimates.length),
+        'Tokyo, Tokyo, Japan (4/9 · weighted majority)',
+      );
+      expect(
+        IpGeoService.summarizeAsn(leasedEstimates),
+        'AS206264 · Amarutu Technology Ltd',
+      );
+      expect(
+        LocationConsensus.confidence(groups, verified: false),
+        ConsensusConfidence.low,
+      );
+      expect(
+        LocationConsensus.confidence(groups, verified: true),
+        ConsensusConfidence.high,
+      );
+
+      // Equal total weight yields tie (1 high-trust = 3.0 vs 3 standard = 3.0)
+      final tiedByWeight = LocationConsensus.group([
+        _estimate(
+          providerName: 'GeoJS',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6762,
+          longitude: 139.6503,
+        ),
+        for (final std in ['ipwho.is', 'ipapi.co', 'FreeIPAPI'])
+          _estimate(
+            providerName: std,
+            city: 'Orem',
+            region: 'Utah',
+            country: 'United States',
+            latitude: 40.2972,
+            longitude: -111.6705,
+          ),
+      ]);
+      expect(
+        LocationConsensus.summarize(tiedByWeight, 4),
+        'Orem, Utah, United States (3/4 · tie)',
+      );
+
+      // Ruled-out clusters always sort last while preserving single-cluster strings
+      final afterVerdict = LocationConsensus.rank([
+        groups[0].copyWith(
+          verdict: ClusterVerdict.verified,
+          evidence: const ProbeEvidence(
+            city: 'Tokyo',
+            country: 'JP',
+            minRttMs: 7.7,
+          ),
+        ),
+        groups[1].copyWith(verdict: ClusterVerdict.ruledOut),
+      ]);
+      expect(afterVerdict.first.displayLocation, 'Tokyo, Tokyo, Japan');
+      expect(afterVerdict.last.displayLocation, 'Orem, Utah, United States');
+      expect(
+        LocationConsensus.summarize(afterVerdict, leasedEstimates.length),
+        'Tokyo, Tokyo, Japan (4/9 · weighted majority)',
+      );
+    });
+  });
+
+  group('ip-api.com parser & Web platform gating', () {
+    tearDown(() {
+      ProviderProfiles.debugOverridePlatformIsWeb = null;
+    });
+
+    test('parses ip-api.com success, status=fail, and HTTP 429 cleanly', () async {
+      ProviderProfiles.debugOverridePlatformIsWeb = false;
+      final successClient = MockClient((req) async {
+        if (req.url.host == 'ip-api.com') {
+          return http.Response(
+            jsonEncode({
+              'status': 'success',
+              'country': 'Japan',
+              'regionName': 'Tokyo',
+              'city': 'Tokyo',
+              'lat': 35.6895,
+              'lon': 139.6917,
+              'timezone': 'Asia/Tokyo',
+              'isp': 'Ace Data Centers',
+              'org': 'InterLIR LLC',
+              'as': 'AS206264 Amarutu Technology Ltd',
+              'query': '108.165.201.139',
+            }),
+            200,
+          );
+        }
+        return http.Response('{"error":"disabled"}', 404);
+      });
+
+      final okRes = await IpGeoService.lookup(
+        customIp: '108.165.201.139',
+        client: successClient,
+      );
+      expect(okRes.estimates.length, 11);
+      final ipApiEst = okRes.estimates.firstWhere(
+        (e) => e.providerName == 'ip-api.com',
+      );
+      expect(ipApiEst.isSuccess, isTrue);
+      expect(ipApiEst.city, 'Tokyo');
+      expect(ipApiEst.region, 'Tokyo');
+      expect(ipApiEst.country, 'Japan');
+      expect(ipApiEst.asn, 'AS206264');
+      expect(ipApiEst.isp, 'Amarutu Technology Ltd');
+
+      final failPayloadClient = MockClient((req) async {
+        if (req.url.host == 'ip-api.com') {
+          return http.Response(
+            jsonEncode({
+              'status': 'fail',
+              'message': 'reserved range',
+              'query': '192.0.2.1',
+            }),
+            200,
+          );
+        }
+        return http.Response('{"error":"disabled"}', 404);
+      });
+      final failRes = await IpGeoService.lookup(
+        customIp: '192.0.2.1',
+        client: failPayloadClient,
+      );
+      expect(
+        failRes.failedProviders
+            .firstWhere((e) => e.providerName == 'ip-api.com')
+            .error,
+        'reserved range',
+      );
+
+      final rateLimitedClient = MockClient((req) async {
+        if (req.url.host == 'ip-api.com') {
+          return http.Response('Too Many Requests', 429);
+        }
+        return http.Response('{"error":"disabled"}', 404);
+      });
+      final rlRes = await IpGeoService.lookup(
+        customIp: '108.165.201.139',
+        client: rateLimitedClient,
+      );
+      expect(
+        rlRes.failedProviders
+            .firstWhere((e) => e.providerName == 'ip-api.com')
+            .error,
+        'HTTP 429',
+      );
+
+      // Web omits ip-api.com completely (10 providers, never in Unavailable)
+      ProviderProfiles.debugOverridePlatformIsWeb = true;
+      final webRes = await IpGeoService.lookup(
+        customIp: '108.165.201.139',
+        client: rateLimitedClient,
+      );
+      expect(webRes.estimates.length, 10);
+      expect(webRes.totalProviders, 10);
+      expect(
+        webRes.estimates.any((e) => e.providerName == 'ip-api.com'),
+        isFalse,
+      );
+    });
+  });
+
+  group('LatencyVerifier via Globalping MockClient', () {
+    final tokyoGroup = LocationGroup(
+      city: 'Tokyo',
+      region: 'Tokyo',
+      country: 'Japan',
+      displayLocation: 'Tokyo, Tokyo, Japan',
+      providers: [
+        _estimate(
+          providerName: 'GeoJS',
+          ip: '108.165.201.139',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6762,
+          longitude: 139.6503,
+        ),
+      ],
+    );
+    final utahGroup = LocationGroup(
+      city: 'Orem',
+      region: 'Utah',
+      country: 'United States',
+      displayLocation: 'Orem, Utah, United States',
+      providers: [
+        _estimate(
+          providerName: 'IPinfo.io',
+          ip: '108.165.201.139',
+          city: 'Orem',
+          region: 'Utah',
+          country: 'United States',
+          latitude: 40.2972,
+          longitude: -111.6705,
+        ),
+      ],
+    );
+
+    test('(a) rules out impossible Utah cluster from 7.7 ms Tokyo probe and verifies Tokyo', () async {
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-ok'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-ok',
+            'status': 'finished',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 7.7, 'avg': 8.2, 'loss': 0},
+                },
+              },
+              {
+                'probe': {
+                  'city': 'Ogden',
+                  'country': 'US',
+                  'latitude': 41.22,
+                  'longitude': -111.97,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 158.0, 'avg': 160.0, 'loss': 0},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+      expect(res.ruledOutCount, 1);
+      expect(res.bestEvidence?.city, 'Tokyo');
+      expect(res.bestEvidence?.minRttMs, 7.7);
+    });
+
+    test('(b) retries with TCP port 443 when all ICMP probes report 100% loss and returns inconclusive if TCP also drops', () async {
+      final postBodies = <Map<String, dynamic>>[];
+      var seq = 0;
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          postBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-$seq',
+            'status': 'finished',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': null, 'avg': null, 'loss': 100},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(postBodies.length, 2);
+      expect(postBodies[0]['measurementOptions']['protocol'], isNull);
+      expect(postBodies[1]['measurementOptions']['protocol'], 'TCP');
+      expect(postBodies[1]['measurementOptions']['port'], 443);
+      expect(res.outcome, LatencyOutcome.inconclusive);
+      expect(res.pingBlocked, isTrue);
+      expect(res.ruledOutCount, 0);
+    });
+
+    test('(c) detects anycast when far-apart clusters both reply under 10 ms without ruling either out', () async {
+      final frankfurtGroup = LocationGroup(
+        city: 'Frankfurt',
+        region: 'Hesse',
+        country: 'Germany',
+        displayLocation: 'Frankfurt, Hesse, Germany',
+        providers: [
+          _estimate(
+            providerName: 'IPinfo.io',
+            city: 'Frankfurt',
+            country: 'Germany',
+            latitude: 50.1109,
+            longitude: 8.6821,
+          ),
+        ],
+      );
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-any'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-any',
+            'status': 'finished',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 2.1, 'avg': 2.4, 'loss': 0},
+                },
+              },
+              {
+                'probe': {
+                  'city': 'Frankfurt',
+                  'country': 'DE',
+                  'latitude': 50.11,
+                  'longitude': 8.68,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 3.4, 'avg': 3.8, 'loss': 0},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('1.1.1.1', [tokyoGroup, frankfurtGroup]);
+
+      expect(res.outcome, LatencyOutcome.anycast);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.anycast);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.anycast);
+      expect(res.ruledOutCount, 0);
+    });
+
+    test('(d) maps HTTP 429 to rateLimited with X-RateLimit-Reset timestamp', () async {
+      final fixedNow = DateTime.utc(2026, 12, 4, 10, 0, 0);
+      final client = MockClient((req) async {
+        return http.Response(
+          '{"error":{"message":"Rate limit exceeded"}}',
+          429,
+          headers: {'x-ratelimit-reset': '1800'},
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        now: () => fixedNow,
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(res.outcome, LatencyOutcome.rateLimited);
+      expect(res.rateLimitResetAt, fixedNow.add(const Duration(seconds: 1800)));
+    });
+
+    test('(e) uses finished partial probes when polling exceeds budget, and fails if none completed', () async {
+      final partialClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-partial'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-partial',
+            'status': 'in-progress',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 7.7, 'avg': 8.0, 'loss': 0},
+                },
+              },
+              {
+                'probe': {
+                  'city': 'Ogden',
+                  'country': 'US',
+                  'latitude': 41.22,
+                  'longitude': -111.97,
+                },
+                'result': {'status': 'in-progress'},
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final partialRes = await LatencyVerifier(
+        client: partialClient,
+        timeout: const Duration(milliseconds: 45),
+        pollInterval: const Duration(milliseconds: 15),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(partialRes.outcome, LatencyOutcome.verified);
+      expect(partialRes.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(partialRes.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+
+      final emptyTimeoutClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-empty'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-empty',
+            'status': 'in-progress',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {'status': 'in-progress'},
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final emptyRes = await LatencyVerifier(
+        client: emptyTimeoutClient,
+        timeout: const Duration(milliseconds: 45),
+        pollInterval: const Duration(milliseconds: 15),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(emptyRes.outcome, LatencyOutcome.failed);
+    });
+
+    test('(f) HTTP 422 triggers country-only retry and completes successfully', () async {
+      final postPayloads = <List<dynamic>>[];
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final locs = body['locations'] as List<dynamic>;
+          postPayloads.add(locs);
+          if (postPayloads.length == 1) {
+            return http.Response('{"error":{"type":"no_probes_found"}}', 422);
+          }
+          return http.Response(jsonEncode({'id': 'm-422-ok'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-422-ok',
+            'status': 'finished',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Tokyo',
+                  'country': 'JP',
+                  'latitude': 35.68,
+                  'longitude': 139.76,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 6.5, 'avg': 7.0, 'loss': 0},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(postPayloads.length, 2);
+      expect(
+        postPayloads[0].map((e) => (e as Map)['magic']),
+        contains('Orem, United States'),
+      );
+      expect(
+        postPayloads[1].map((e) => (e as Map)['magic']),
+        ['Japan', 'United States'],
+      );
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.ruledOutCount, 1);
+    });
+  });
+
+  group('Latency verification & trust UI widget tests', () {
+    testWidgets('auto-verifies conflicting clusters, updates confidence/badges, collapses ruled-out map, and uses no CircularProgressIndicator', (tester) async {
+      final verifyCompleter = Completer<LatencyVerification>();
+      var verifyCalls = 0;
+      var lookupCalls = 0;
+
+      final tokyoEsts = [
+        for (final name in ['IP.SB', 'GeoJS', 'ip.guide'])
+          _estimate(
+            providerName: name,
+            ip: '108.165.201.139',
+            city: 'Tokyo',
+            region: 'Tokyo',
+            country: 'Japan',
+            asn: 'AS206264',
+            isp: 'Amarutu Technology Ltd',
+            latitude: 35.6762,
+            longitude: 139.6503,
+          ),
+      ];
+      final utahEsts = [
+        for (final name in ['ipwho.is', 'ipapi.co', 'FreeIPAPI', 'IPinfo.io'])
+          _estimate(
+            providerName: name,
+            ip: '108.165.201.139',
+            city: 'Orem',
+            region: 'Utah',
+            country: 'United States',
+            asn: 'AS206264',
+            isp: 'InterLIR',
+            latitude: 40.2972,
+            longitude: -111.6705,
+          ),
+      ];
+
+      final allEsts = [...tokyoEsts, ...utahEsts];
+      final initialGroups = LocationConsensus.group(allEsts);
+      final settled = LookupResult(
+        queriedTarget: '108.165.201.139',
+        estimates: allEsts,
+        locationGroups: initialGroups,
+        failedProviders: const [],
+        consensusSummary:
+            LocationConsensus.summarize(initialGroups, allEsts.length),
+        asnSummary: IpGeoService.summarizeAsn(allEsts),
+        detectedIp: '108.165.201.139',
+        isCustomLookup: true,
+        lookupSeq: 1,
+      );
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async {
+            lookupCalls++;
+            return settled.copyWith(lookupSeq: lookupSeq);
+          },
+          latencyVerifyFn: (ip, groups) {
+            verifyCalls++;
+            return verifyCompleter.future;
+          },
+        ),
+      );
+
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(verifyCalls, 1);
+      expect(find.text('Verifying by latency…'), findsOneWidget);
+      expect(find.bySemanticsLabel('Confidence: low'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(find.bySemanticsLabel('High-trust source'), findsWidgets);
+
+      verifyCompleter.complete(
+        LatencyVerification(
+          ip: '108.165.201.139',
+          outcome: LatencyOutcome.verified,
+          verdictsByGroupIndex: const {
+            0: ClusterVerdict.verified,
+            1: ClusterVerdict.ruledOut,
+          },
+          evidenceByGroupIndex: const {
+            0: ProbeEvidence(
+              city: 'Tokyo',
+              country: 'JP',
+              minRttMs: 7.7,
+              distanceKm: 5,
+            ),
+            1: ProbeEvidence(
+              city: 'Tokyo',
+              country: 'JP',
+              minRttMs: 7.7,
+              distanceKm: 8700,
+            ),
+          },
+          bestEvidence: const ProbeEvidence(
+            city: 'Tokyo',
+            country: 'JP',
+            minRttMs: 7.7,
+            distanceKm: 5,
+          ),
+          ruledOutCount: 1,
+          measuredAt: DateTime.now(),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('Verified · Tokyo probe 7.7 ms · 1 cluster ruled out'),
+        findsOneWidget,
+      );
+      expect(find.bySemanticsLabel('Confidence: high'), findsOneWidget);
+      expect(find.text('Verified · 7.7 ms'), findsOneWidget);
+      expect(find.text('Ruled out'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+
+      final cards = tester
+          .widgetList<ClusterMapCard>(find.byType(ClusterMapCard))
+          .toList();
+      expect(cards.length, 2);
+      expect(cards[0].group.displayLocation, 'Tokyo, Tokyo, Japan');
+      expect(cards[1].group.displayLocation, 'Orem, Utah, United States');
+
+      // Only the non-ruled-out Tokyo card shows its inline map; Utah stays collapsed
+      expect(find.byType(FlutterMap), findsOneWidget);
+
+      // Tapping the ruled-out card header expands its map on demand
+      await tester.ensureVisible(find.text('Orem, Utah, United States'));
+      await tester.tap(find.text('Orem, Utah, United States'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FlutterMap), findsNWidgets(2));
+
+      // Re-running lookup hits the 30-min cache without calling latencyVerifyFn again
+      final refreshFinder = find.byTooltip('Refresh');
+      await tester.ensureVisible(refreshFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(refreshFinder);
+      await tester.pumpAndSettle();
+      expect(lookupCalls, 2);
+      expect(verifyCalls, 1);
+      expect(
+        find.text('Verified · Tokyo probe 7.7 ms · 1 cluster ruled out'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('supports manual Verify by latency, Retry on unavailable, Anycast, Inconclusive, and cancels stale verification on new lookup', (tester) async {
+      final slowVerifyCompleter = Completer<LatencyVerification>();
+      var callCount = 0;
+
+      LookupResult makeSingleResult(String ip, int seq) {
+        final est = _estimate(
+          providerName: 'GeoJS',
+          ip: ip,
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          asn: 'AS206264',
+          isp: 'Amarutu Technology Ltd',
+          latitude: 35.6762,
+          longitude: 139.6503,
+        );
+        final groups = LocationConsensus.group([est]);
+        return LookupResult(
+          queriedTarget: ip,
+          estimates: [est],
+          locationGroups: groups,
+          failedProviders: const [],
+          consensusSummary: LocationConsensus.summarize(groups, 1),
+          asnSummary: 'AS206264 · Amarutu Technology Ltd',
+          detectedIp: ip,
+          isCustomLookup: true,
+          lookupSeq: seq,
+        );
+      }
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async {
+            final ip = (customIp == null || customIp.isEmpty)
+                ? '108.165.201.139'
+                : customIp;
+            return makeSingleResult(ip, lookupSeq);
+          },
+          latencyVerifyFn: (ip, groups) {
+            callCount++;
+            if (ip == '108.165.201.139' && callCount == 1) {
+              return slowVerifyCompleter.future;
+            }
+            if (ip == '1.1.1.1') {
+              return Future.value(
+                LatencyVerification(
+                  ip: ip,
+                  outcome: LatencyOutcome.anycast,
+                  verdictsByGroupIndex: const {0: ClusterVerdict.anycast},
+                  bestEvidence: const ProbeEvidence(
+                    city: 'Tokyo',
+                    country: 'JP',
+                    minRttMs: 2.0,
+                  ),
+                  ruledOutCount: 0,
+                  measuredAt: DateTime.now(),
+                ),
+              );
+            }
+            if (ip == '9.9.9.9') {
+              return Future.value(
+                LatencyVerification(
+                  ip: ip,
+                  outcome: LatencyOutcome.rateLimited,
+                  verdictsByGroupIndex: const {},
+                  ruledOutCount: 0,
+                  measuredAt: DateTime.now(),
+                ),
+              );
+            }
+            return Future.value(
+              LatencyVerification(
+                ip: ip,
+                outcome: LatencyOutcome.inconclusive,
+                verdictsByGroupIndex: const {},
+                ruledOutCount: 0,
+                measuredAt: DateTime.now(),
+                pingBlocked: true,
+              ),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Single cluster settles without auto-trigger, offering manual Verify by latency button
+      expect(callCount, 0);
+      final manualBtn = find.text('Verify by latency');
+      expect(manualBtn, findsOneWidget);
+
+      await tester.tap(manualBtn);
+      await tester.pump();
+      expect(find.text('Verifying by latency…'), findsOneWidget);
+
+      // Start a new lookup (1.1.1.1) while first verification is still in flight
+      await tester.tap(find.byTooltip('Lookup IP'));
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.enterText(find.byType(TextField), '1.1.1.1');
+      await tester.tap(find.text('Lookup'));
+      await tester.pumpAndSettle();
+
+      // Late completion of stale verification must be ignored
+      slowVerifyCompleter.complete(
+        LatencyVerification(
+          ip: '108.165.201.139',
+          outcome: LatencyOutcome.verified,
+          verdictsByGroupIndex: const {0: ClusterVerdict.verified},
+          bestEvidence: const ProbeEvidence(
+            city: 'Tokyo',
+            country: 'JP',
+            minRttMs: 7.7,
+          ),
+          ruledOutCount: 0,
+          measuredAt: DateTime.now(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(DetectedIpCard),
+          matching: find.text('1.1.1.1'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Verify by latency'), findsOneWidget);
+      await tester.tap(find.text('Verify by latency'));
+      await tester.pumpAndSettle();
+      expect(find.text('Anycast · location varies by viewer'), findsOneWidget);
+
+      // 9.9.9.9 -> rateLimited shows Retry button
+      await tester.enterText(find.byType(TextField), '9.9.9.9');
+      await tester.tap(find.text('Lookup'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verify by latency'));
+      await tester.pumpAndSettle();
+      expect(find.text('Latency check unavailable'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      // 8.8.4.4 -> pingBlocked inconclusive message
+      await tester.enterText(find.byType(TextField), '8.8.4.4');
+      await tester.tap(find.text('Lookup'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verify by latency'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Latency check inconclusive (ping blocked)'),
+        findsOneWidget,
+      );
     });
   });
 }

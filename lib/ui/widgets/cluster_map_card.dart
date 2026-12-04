@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../models/geo_models.dart';
+import '../../services/provider_profiles.dart';
 import 'collapsible_section.dart';
 
 MapOptions buildClusterMapOptions(
@@ -131,29 +132,43 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
   final MapController _mapController = MapController();
   bool _mapReady = false;
   bool _pendingCameraFit = false;
+  late bool _mapExpanded;
+  bool _userToggledMap = false;
   late String _lastPointsSignature;
 
   String _computePointsSignature(LocationGroup group) {
     return group.providers
         .map((p) => p.latLng)
         .whereType<LatLng>()
-        .map((pt) => '${pt.latitude.toStringAsFixed(4)},${pt.longitude.toStringAsFixed(4)}')
+        .map(
+          (pt) =>
+              '${pt.latitude.toStringAsFixed(4)},${pt.longitude.toStringAsFixed(4)}',
+        )
         .join('|');
   }
 
   @override
   void initState() {
     super.initState();
+    _mapExpanded = widget.group.verdict != ClusterVerdict.ruledOut;
     _lastPointsSignature = _computePointsSignature(widget.group);
   }
 
   @override
   void didUpdateWidget(covariant ClusterMapCard oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.group.verdict != widget.group.verdict && !_userToggledMap) {
+      if (widget.group.verdict == ClusterVerdict.ruledOut) {
+        _mapExpanded = false;
+        _mapReady = false;
+      } else if (oldWidget.group.verdict == ClusterVerdict.ruledOut) {
+        _mapExpanded = true;
+      }
+    }
     final newSig = _computePointsSignature(widget.group);
     if (newSig != _lastPointsSignature) {
       _lastPointsSignature = newSig;
-      if (_mapReady) {
+      if (_mapExpanded && _mapReady) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _applyUpdatedCamera();
         });
@@ -170,6 +185,7 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
   }
 
   void _applyUpdatedCamera() {
+    if (!_mapExpanded || !_mapReady) return;
     final points = widget.group.providers
         .map((p) => p.latLng)
         .whereType<LatLng>()
@@ -211,134 +227,280 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
     } catch (_) {}
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final group = widget.group;
+  String _formatDistanceLowerBound(double km) {
+    final rounded = km >= 1000
+        ? (km ~/ 1000) * 1000
+        : math.max(100, (km ~/ 100) * 100);
+    final str = rounded.toString();
+    final buf = StringBuffer();
+    for (var i = 0; i < str.length; i++) {
+      final revIdx = str.length - i;
+      if (i > 0 && revIdx % 3 == 0) {
+        buf.write(',');
+      }
+      buf.write(str[i]);
+    }
+    return buf.toString();
+  }
 
-    return Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 10,
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: group.providers.first.color,
-                    shape: BoxShape.circle,
-                  ),
+  String _ruledOutTooltip(ProbeEvidence? evidence) {
+    if (evidence == null) {
+      return 'Ruled out by latency measurement.';
+    }
+    final distKm = evidence.distanceKm;
+    final distClause = distKm != null && distKm >= 100
+        ? 'this location is > ${_formatDistanceLowerBound(distKm)} km away'
+        : 'this location is out of physical range';
+    return '${evidence.locationLabel} probe answered in '
+        '${evidence.minRttMs.toStringAsFixed(1)} ms — $distClause, physically impossible.';
+  }
+
+  Widget? _buildVerdictBadge(LocationGroup group) {
+    switch (group.verdict) {
+      case ClusterVerdict.verified:
+        final label = group.evidence != null
+            ? 'Verified · ${group.evidence!.minRttMs.toStringAsFixed(1)} ms'
+            : 'Verified';
+        return Container(
+          height: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xFFDCFCE7),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.check_circle,
+                size: 12,
+                color: Color(0xFF166534),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF166534),
                 ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    group.displayLocation,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Color(0xFF0F172A),
-                    ),
+              ),
+            ],
+          ),
+        );
+      case ClusterVerdict.ruledOut:
+        return Tooltip(
+          message: _ruledOutTooltip(group.evidence),
+          child: Container(
+            height: 20,
+            padding: const EdgeInsets.symmetric(horizontal: 7),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF1F5F9),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.block,
+                  size: 12,
+                  color: Color(0xFF64748B),
+                ),
+                SizedBox(width: 4),
+                Text(
+                  'Ruled out',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF64748B),
                   ),
                 ),
               ],
             ),
           ),
-          SizedBox(
-            height: widget.mapHeight,
-            child: RepaintBoundary(
-              child: ClipRect(
-                child: Stack(
+        );
+      case ClusterVerdict.unknown:
+      case ClusterVerdict.plausible:
+      case ClusterVerdict.anycast:
+        return null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final group = widget.group;
+    final isRuledOut = group.verdict == ClusterVerdict.ruledOut;
+    final canToggleMap = isRuledOut || !_mapExpanded;
+    final badge = _buildVerdictBadge(group);
+    final stableId = group.originIndex;
+
+    return AnimatedOpacity(
+      duration: const Duration(milliseconds: 200),
+      opacity: isRuledOut ? 0.55 : 1.0,
+      child: Card(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              onTap: canToggleMap
+                  ? () {
+                      setState(() {
+                        _userToggledMap = true;
+                        _mapExpanded = !_mapExpanded;
+                        if (!_mapExpanded) {
+                          _mapReady = false;
+                        }
+                      });
+                    }
+                  : null,
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(16),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                child: Row(
                   children: [
-                    FlutterMap(
-                      key: ValueKey(
-                        '${widget.lookupSeq}:${widget.detectedIp}:${widget.clusterIndex}',
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: group.providers.first.color,
+                        shape: BoxShape.circle,
                       ),
-                      mapController: _mapController,
-                      options: buildClusterMapOptions(
-                        group,
-                        interactive: false,
-                        onMapReady: () {
-                          _mapReady = true;
-                          if (_pendingCameraFit) {
-                            _pendingCameraFit = false;
-                            _applyUpdatedCamera();
-                          }
-                        },
-                      ),
-                      children: [
-                        buildEsriTileLayer(tileProvider: widget.tileProvider),
-                        MarkerLayer(
-                          markers: [
-                            for (final p in group.providers)
-                              if (p.latLng != null)
-                                Marker(
-                                  point: p.latLng!,
-                                  width: 30,
-                                  height: 30,
-                                  child: Icon(
-                                    Icons.location_on,
-                                    color: p.color,
-                                    size: 26,
-                                  ),
-                                ),
-                          ],
-                        ),
-                        buildEsriAttribution(),
-                      ],
                     ),
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Material(
-                        color: const Color(0xEBFFFFFF),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                          side: const BorderSide(color: Color(0xFFE2E8F0)),
-                        ),
-                        elevation: 1,
-                        shadowColor: Colors.black26,
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(
-                            Icons.fullscreen,
-                            size: 20,
-                            color: Color(0xFF0F172A),
-                          ),
-                          tooltip: 'Open interactive map',
-                          onPressed: widget.onOpenFullScreen,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        group.displayLocation,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: Color(0xFF0F172A),
                         ),
                       ),
                     ),
+                    if (badge != null) ...[
+                      const SizedBox(width: 8),
+                      badge,
+                    ],
+                    if (canToggleMap) ...[
+                      const SizedBox(width: 4),
+                      Icon(
+                        _mapExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 16,
+                        color: const Color(0xFF64748B),
+                      ),
+                    ],
                   ],
                 ),
               ),
             ),
-          ),
-          CollapsibleSection<ProviderEstimate>(
-            key: ValueKey(
-              'providers:${widget.lookupSeq}:${widget.detectedIp}:${widget.clusterIndex}',
+            AnimatedSize(
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOutCubic,
+              child: _mapExpanded
+                  ? SizedBox(
+                      height: widget.mapHeight,
+                      child: RepaintBoundary(
+                        child: ClipRect(
+                          child: Stack(
+                            children: [
+                              FlutterMap(
+                                key: ValueKey(
+                                  '${widget.lookupSeq}:${widget.detectedIp}:$stableId',
+                                ),
+                                mapController: _mapController,
+                                options: buildClusterMapOptions(
+                                  group,
+                                  interactive: false,
+                                  onMapReady: () {
+                                    _mapReady = true;
+                                    if (_pendingCameraFit) {
+                                      _pendingCameraFit = false;
+                                      _applyUpdatedCamera();
+                                    }
+                                  },
+                                ),
+                                children: [
+                                  buildEsriTileLayer(
+                                    tileProvider: widget.tileProvider,
+                                  ),
+                                  MarkerLayer(
+                                    markers: [
+                                      for (final p in group.providers)
+                                        if (p.latLng != null)
+                                          Marker(
+                                            point: p.latLng!,
+                                            width: 30,
+                                            height: 30,
+                                            child: Icon(
+                                              Icons.location_on,
+                                              color: p.color,
+                                              size: 26,
+                                            ),
+                                          ),
+                                    ],
+                                  ),
+                                  buildEsriAttribution(),
+                                ],
+                              ),
+                              Positioned(
+                                top: 8,
+                                right: 8,
+                                child: Material(
+                                  color: const Color(0xEBFFFFFF),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(10),
+                                    side: const BorderSide(
+                                      color: Color(0xFFE2E8F0),
+                                    ),
+                                  ),
+                                  elevation: 1,
+                                  shadowColor: Colors.black26,
+                                  child: IconButton(
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(
+                                      Icons.fullscreen,
+                                      size: 20,
+                                      color: Color(0xFF0F172A),
+                                    ),
+                                    tooltip: 'Open interactive map',
+                                    onPressed: widget.onOpenFullScreen,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(),
             ),
-            initiallyExpanded: true,
-            title: 'Providers (${group.providers.length})',
-            items: group.providers,
-            itemBuilder: (_, est) => ProviderRow(
-              icon: Icons.check_circle,
-              iconColor: est.color,
-              title: est.providerName,
-              subtitle:
-                  '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}'
-                  '${est.asnOwnerDisplay != null ? ' · ${est.asnOwnerDisplay}' : ''}',
-              subtitleColor: const Color(0xFF64748B),
-              latencyMs: est.latencyMs,
+            CollapsibleSection<ProviderEstimate>(
+              key: ValueKey(
+                'providers:${widget.lookupSeq}:${widget.detectedIp}:$stableId',
+              ),
+              initiallyExpanded: true,
+              title: 'Providers (${group.providers.length})',
+              items: group.providers,
+              itemBuilder: (_, est) => ProviderRow(
+                icon: Icons.check_circle,
+                iconColor: est.color,
+                title: est.providerName,
+                isHighTrust: ProviderProfiles.isHighTrust(est.providerName),
+                subtitle:
+                    '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}'
+                    '${est.asnOwnerDisplay != null ? ' · ${est.asnOwnerDisplay}' : ''}',
+                subtitleColor: const Color(0xFF64748B),
+                latencyMs: est.latencyMs,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

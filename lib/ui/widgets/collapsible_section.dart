@@ -160,6 +160,7 @@ class ProviderRow extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
   final String title;
+  final bool isHighTrust;
   final String subtitle;
   final Color subtitleColor;
   final int latencyMs;
@@ -169,6 +170,7 @@ class ProviderRow extends StatelessWidget {
     required this.icon,
     required this.iconColor,
     required this.title,
+    this.isHighTrust = false,
     required this.subtitle,
     required this.subtitleColor,
     required this.latencyMs,
@@ -195,16 +197,39 @@ class ProviderRow extends StatelessWidget {
                   textBaseline: TextBaseline.alphabetic,
                   children: [
                     Expanded(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF0F172A),
-                          height: 1.2,
-                        ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF0F172A),
+                                height: 1.2,
+                              ),
+                            ),
+                          ),
+                          if (isHighTrust) ...[
+                            const SizedBox(width: 4),
+                            Semantics(
+                              container: true,
+                              label: 'High-trust source',
+                              child: const Tooltip(
+                                message: 'High-trust source',
+                                excludeFromSemantics: true,
+                                child: Icon(
+                                  Icons.verified_outlined,
+                                  size: 12,
+                                  color: Color(0xFF0F766E),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),

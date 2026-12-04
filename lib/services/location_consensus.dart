@@ -4,6 +4,7 @@ import '../models/geo_models.dart';
 
 class LocationConsensus {
   static const double maxGroupSpreadKm = 100.0;
+  static const double kConflictDistanceKm = 500.0;
   static const Distance _distance = Distance();
 
   static const Map<String, String> _diacriticMap = {
@@ -513,43 +514,134 @@ class LocationConsensus {
     return score;
   }
 
+  static double distanceKm(LatLng a, LatLng b) {
+    return _distance.as(LengthUnit.Kilometer, a, b);
+  }
+
+  static List<LocationGroup> rank(List<LocationGroup> groups) {
+    final sorted = [...groups];
+    sorted.sort((a, b) {
+      final aRuledOut = a.verdict == ClusterVerdict.ruledOut ? 1 : 0;
+      final bRuledOut = b.verdict == ClusterVerdict.ruledOut ? 1 : 0;
+      if (aRuledOut != bRuledOut) return aRuledOut.compareTo(bRuledOut);
+
+      final aVerified = a.verdict == ClusterVerdict.verified ? 0 : 1;
+      final bVerified = b.verdict == ClusterVerdict.verified ? 0 : 1;
+      if (aVerified != bVerified) return aVerified.compareTo(bVerified);
+
+      final weightDiff = b.totalWeight - a.totalWeight;
+      if (weightDiff.abs() > 1e-9) {
+        return weightDiff > 0 ? 1 : -1;
+      }
+
+      final countCmp = b.providers.length.compareTo(a.providers.length);
+      if (countCmp != 0) return countCmp;
+
+      return a.displayLocation
+          .toLowerCase()
+          .compareTo(b.displayLocation.toLowerCase());
+    });
+    return sorted;
+  }
+
+  static bool hasConflict(List<LocationGroup> groups) {
+    final nonRuledOut = groups
+        .where((g) => g.verdict != ClusterVerdict.ruledOut)
+        .toList();
+    if (nonRuledOut.length < 2) return false;
+    for (var i = 0; i < nonRuledOut.length; i++) {
+      final a = nonRuledOut[i].anchorLatLng;
+      if (a == null) continue;
+      for (var j = i + 1; j < nonRuledOut.length; j++) {
+        final b = nonRuledOut[j].anchorLatLng;
+        if (b == null) continue;
+        if (distanceKm(a, b) > kConflictDistanceKm) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  static ConsensusConfidence confidence(
+    List<LocationGroup> groups, {
+    required bool verified,
+  }) {
+    if (groups.isEmpty) return ConsensusConfidence.low;
+    if (verified || groups.any((g) => g.verdict == ClusterVerdict.verified)) {
+      return ConsensusConfidence.high;
+    }
+    if (groups.length == 1) return ConsensusConfidence.high;
+
+    final ranked = rank(groups);
+    final nonRuledOut = ranked
+        .where((g) => g.verdict != ClusterVerdict.ruledOut)
+        .toList();
+    if (nonRuledOut.isEmpty) return ConsensusConfidence.low;
+
+    final totalWeight =
+        nonRuledOut.fold<double>(0.0, (sum, g) => sum + g.totalWeight);
+    final share =
+        totalWeight > 0 ? nonRuledOut.first.totalWeight / totalWeight : 0.0;
+
+    if (hasConflict(groups) || share < 0.5) {
+      return ConsensusConfidence.low;
+    }
+    if (share >= 0.75) {
+      return ConsensusConfidence.high;
+    }
+    return ConsensusConfidence.medium;
+  }
+
   static List<LocationGroup> group(List<ProviderEstimate> valid) {
     final sorted = [...valid]
       ..sort((a, b) => _specificityScore(b).compareTo(_specificityScore(a)));
     final groups = <LocationGroup>[];
 
     for (final est in sorted) {
-      LocationGroup? match;
-      for (final g in groups) {
-        if (isCompatible(g, est)) {
-          match = g;
+      var matchIdx = -1;
+      for (var i = 0; i < groups.length; i++) {
+        if (isCompatible(groups[i], est)) {
+          matchIdx = i;
           break;
         }
       }
-      if (match != null) {
-        match.providers.add(est);
+      if (matchIdx != -1) {
+        final match = groups[matchIdx];
+        final updatedProviders = [...match.providers, est];
         final estCity = est.city ?? '';
         final estRegion = est.region ?? '';
         final estCountry = est.country ?? '';
-        if (match.city.isEmpty && estCity.isNotEmpty) {
-          match.city = estCity;
+
+        var nextCity = match.city;
+        var nextRegion = match.region;
+        var nextCountry = match.country;
+        if (nextCity.isEmpty && estCity.isNotEmpty) {
+          nextCity = estCity;
         }
-        if ((match.region.isEmpty && estRegion.isNotEmpty) ||
-            (match.region.length <= 3 && estRegion.length > 3)) {
-          match.region = estRegion;
+        if ((nextRegion.isEmpty && estRegion.isNotEmpty) ||
+            (nextRegion.length <= 3 && estRegion.length > 3)) {
+          nextRegion = estRegion;
         }
-        if ((match.country.isEmpty && estCountry.isNotEmpty) ||
-            (match.country.length <= 3 && estCountry.length > 3)) {
-          match.country = estCountry;
+        if ((nextCountry.isEmpty && estCountry.isNotEmpty) ||
+            (nextCountry.length <= 3 && estCountry.length > 3)) {
+          nextCountry = estCountry;
         }
         final parts = <String>[
-          if (match.city.isNotEmpty) match.city,
-          if (match.region.isNotEmpty) match.region,
-          if (match.country.isNotEmpty) match.country,
+          if (nextCity.isNotEmpty) nextCity,
+          if (nextRegion.isNotEmpty) nextRegion,
+          if (nextCountry.isNotEmpty) nextCountry,
         ];
-        if (parts.isNotEmpty) {
-          match.displayLocation = parts.join(', ');
-        }
+        final nextDisplay =
+            parts.isNotEmpty ? parts.join(', ') : match.displayLocation;
+
+        groups[matchIdx] = LocationGroup(
+          city: nextCity,
+          region: nextRegion,
+          country: nextCountry,
+          displayLocation: nextDisplay,
+          providers: updatedProviders,
+        );
       } else {
         groups.add(
           LocationGroup(
@@ -563,14 +655,11 @@ class LocationConsensus {
       }
     }
 
-    groups.sort((a, b) {
-      final countCmp = b.providers.length.compareTo(a.providers.length);
-      if (countCmp != 0) return countCmp;
-      return a.displayLocation
-          .toLowerCase()
-          .compareTo(b.displayLocation.toLowerCase());
-    });
-    return groups;
+    final ranked = rank(groups);
+    return [
+      for (var i = 0; i < ranked.length; i++)
+        ranked[i].copyWith(originIndex: i),
+    ];
   }
 
   static String summarize(List<LocationGroup> groups, int validCount) {
@@ -579,11 +668,25 @@ class LocationConsensus {
       final g = groups.first;
       return '${g.displayLocation} (${g.providers.length}/$validCount agree)';
     }
-    final top = groups.first;
-    final second = groups[1];
-    final label = top.providers.length == second.providers.length
-        ? 'tie'
-        : (top.providers.length * 2 > validCount ? 'majority' : 'plurality');
-    return '${top.displayLocation} (${top.providers.length}/$validCount $label)';
+
+    final ranked = rank(groups);
+    final nonRuledOut = ranked
+        .where((g) => g.verdict != ClusterVerdict.ruledOut)
+        .toList();
+    final active = nonRuledOut.isNotEmpty ? nonRuledOut : ranked;
+
+    final top = active.first;
+    final totalWeight =
+        active.fold<double>(0.0, (sum, g) => sum + g.totalWeight);
+
+    String label;
+    if (active.length >= 2 &&
+        (top.totalWeight - active[1].totalWeight).abs() < 1e-9) {
+      label = 'tie';
+    } else {
+      final share = totalWeight > 0 ? top.totalWeight / totalWeight : 0.0;
+      label = share > 0.5 ? 'weighted majority' : 'weighted plurality';
+    }
+    return '${top.displayLocation} (${top.providers.length}/$validCount · $label)';
   }
 }

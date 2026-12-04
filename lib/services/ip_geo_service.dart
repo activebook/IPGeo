@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../models/geo_models.dart';
 import 'location_consensus.dart';
+import 'provider_profiles.dart';
 
 class IpGeoService {
   static const _timeout = Duration(seconds: 5);
@@ -146,46 +147,55 @@ class IpGeoService {
   }
 
   static String? summarizeAsn(List<ProviderEstimate> estimates) {
-    final asnCounts = <String, int>{};
-    final ownerCountsByAsn = <String, Map<String, ({int count, String raw})>>{};
-    final fallbackOwnerCounts = <String, ({int count, String raw})>{};
+    final asnWeights = <String, double>{};
+    final ownerWeightsByAsn =
+        <String, Map<String, ({double weight, String raw})>>{};
+    final fallbackOwnerWeights = <String, ({double weight, String raw})>{};
 
     for (final est in estimates) {
+      final w = ProviderProfiles.weightOf(est.providerName);
       final asn = est.asn;
       final owner = est.isp;
       if (asn != null && asn.isNotEmpty) {
-        asnCounts[asn] = (asnCounts[asn] ?? 0) + 1;
+        asnWeights[asn] = (asnWeights[asn] ?? 0.0) + w;
         if (owner != null && owner.isNotEmpty) {
           final key = owner.toLowerCase();
-          final map = ownerCountsByAsn.putIfAbsent(asn, () => {});
+          final map = ownerWeightsByAsn.putIfAbsent(asn, () => {});
           final prev = map[key];
           map[key] = prev == null
-              ? (count: 1, raw: owner)
-              : (count: prev.count + 1, raw: prev.raw);
+              ? (weight: w, raw: owner)
+              : (
+                  weight: prev.weight + w,
+                  raw: owner.length > prev.raw.length ? owner : prev.raw,
+                );
         }
       } else if (owner != null && owner.isNotEmpty) {
         final key = owner.toLowerCase();
-        final prev = fallbackOwnerCounts[key];
-        fallbackOwnerCounts[key] = prev == null
-            ? (count: 1, raw: owner)
-            : (count: prev.count + 1, raw: prev.raw);
+        final prev = fallbackOwnerWeights[key];
+        fallbackOwnerWeights[key] = prev == null
+            ? (weight: w, raw: owner)
+            : (
+                weight: prev.weight + w,
+                raw: owner.length > prev.raw.length ? owner : prev.raw,
+              );
       }
     }
 
-    if (asnCounts.isNotEmpty) {
-      final topAsn = (asnCounts.entries.toList()
+    if (asnWeights.isNotEmpty) {
+      final topAsn = (asnWeights.entries.toList()
             ..sort((a, b) {
-              final cmp = b.value.compareTo(a.value);
-              return cmp != 0 ? cmp : a.key.compareTo(b.key);
+              final diff = b.value - a.value;
+              if (diff.abs() > 1e-9) return diff > 0 ? 1 : -1;
+              return a.key.compareTo(b.key);
             }))
           .first
           .key;
-      final owners = ownerCountsByAsn[topAsn];
+      final owners = ownerWeightsByAsn[topAsn];
       if (owners != null && owners.isNotEmpty) {
         final topOwner = (owners.values.toList()
               ..sort((a, b) {
-                final cmp = b.count.compareTo(a.count);
-                if (cmp != 0) return cmp;
+                final diff = b.weight - a.weight;
+                if (diff.abs() > 1e-9) return diff > 0 ? 1 : -1;
                 final lenCmp = b.raw.length.compareTo(a.raw.length);
                 return lenCmp != 0 ? lenCmp : a.raw.compareTo(b.raw);
               }))
@@ -196,11 +206,11 @@ class IpGeoService {
       return topAsn;
     }
 
-    if (fallbackOwnerCounts.isNotEmpty) {
-      return (fallbackOwnerCounts.values.toList()
+    if (fallbackOwnerWeights.isNotEmpty) {
+      return (fallbackOwnerWeights.values.toList()
             ..sort((a, b) {
-              final cmp = b.count.compareTo(a.count);
-              if (cmp != 0) return cmp;
+              final diff = b.weight - a.weight;
+              if (diff.abs() > 1e-9) return diff > 0 ? 1 : -1;
               final lenCmp = b.raw.length.compareTo(a.raw.length);
               return lenCmp != 0 ? lenCmp : a.raw.compareTo(b.raw);
             }))
@@ -374,17 +384,25 @@ class IpGeoService {
       final queryIp =
           target.isNotEmpty ? target : (selfIpv4 ?? selfIpv6 ?? '');
 
+      final fetcherByName =
+          <String, Future<ProviderEstimate> Function(http.Client, String)>{
+        'ipwho.is': _fetchIpWhoIs,
+        'GeoJS': _fetchGeoJs,
+        'ipapi.co': _fetchIpApiCo,
+        'FreeIPAPI': _fetchFreeIpApi,
+        'IP.SB': _fetchIpSb,
+        'IPinfo.io': _fetchIpInfo,
+        'IP2Location.io': _fetchIp2Location,
+        'IPLocate.io': _fetchIpLocate,
+        'IPQuery.io': _fetchIpQuery,
+        'ip.guide': _fetchIpGuide,
+        'ip-api.com': _fetchIpApiCom,
+      };
+
       final fetchers = <Future<ProviderEstimate> Function(http.Client, String)>[
-        _fetchIpWhoIs,
-        _fetchGeoJs,
-        _fetchIpApiCo,
-        _fetchFreeIpApi,
-        _fetchIpSb,
-        _fetchIpInfo,
-        _fetchIp2Location,
-        _fetchIpLocate,
-        _fetchIpQuery,
-        _fetchIpGuide,
+        for (final profile in ProviderProfiles.active)
+          if (fetcherByName.containsKey(profile.name))
+            fetcherByName[profile.name]!,
       ];
 
       final totalProviders = fetchers.length;
@@ -1210,6 +1228,77 @@ class IpGeoService {
         timezone: cleanString(loc?['timezone']),
         latitude: parseCoord(loc?['latitude']),
         longitude: parseCoord(loc?['longitude']),
+        latencyMs: sw.elapsedMilliseconds,
+      );
+    } catch (e) {
+      sw.stop();
+      return _errorEstimate(
+        providerName: name,
+        color: color,
+        latencyMs: sw.elapsedMilliseconds,
+        error: e,
+      );
+    }
+  }
+
+  static Future<ProviderEstimate> _fetchIpApiCom(
+    http.Client client,
+    String ip,
+  ) async {
+    const name = 'ip-api.com';
+    const color = Color(0xFFBE185D);
+    final sw = Stopwatch()..start();
+    try {
+      const fields =
+          'status,message,country,regionName,city,lat,lon,timezone,isp,org,as,query';
+      final url = ip.isEmpty
+          ? 'http://ip-api.com/json/?fields=$fields'
+          : 'http://ip-api.com/json/${Uri.encodeComponent(ip)}?fields=$fields';
+      final res = await client
+          .get(Uri.parse(url), headers: _requestHeaders)
+          .timeout(_timeout);
+      sw.stop();
+      if (res.statusCode != 200) {
+        return _errorEstimate(
+          providerName: name,
+          color: color,
+          latencyMs: sw.elapsedMilliseconds,
+          error: 'HTTP ${res.statusCode}',
+        );
+      }
+      final data = _decodeJsonMap(res.body);
+      if (data == null) {
+        return _errorEstimate(
+          providerName: name,
+          color: color,
+          latencyMs: sw.elapsedMilliseconds,
+          error: 'Invalid JSON response',
+        );
+      }
+      final status = cleanString(data['status'])?.toLowerCase();
+      if (status == 'fail' || (status != null && status != 'success')) {
+        return _errorEstimate(
+          providerName: name,
+          color: color,
+          latencyMs: sw.elapsedMilliseconds,
+          error: (data['message'] ?? 'Lookup failed').toString(),
+        );
+      }
+      final parsedAs = splitAsnAndOwner(data['as']);
+      return _validatedEstimate(
+        providerName: name,
+        color: color,
+        ip: cleanString(data['query']),
+        city: cleanString(data['city']),
+        region: cleanString(data['regionName']),
+        country: cleanString(data['country']),
+        asn: parsedAs.asn,
+        isp: parsedAs.owner ??
+            cleanString(data['org']) ??
+            cleanString(data['isp']),
+        timezone: cleanString(data['timezone']),
+        latitude: parseCoord(data['lat']),
+        longitude: parseCoord(data['lon']),
         latencyMs: sw.elapsedMilliseconds,
       );
     } catch (e) {

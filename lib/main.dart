@@ -7,7 +7,9 @@ import 'ui/home_page.dart';
 
 export 'models/geo_models.dart';
 export 'services/ip_geo_service.dart';
+export 'services/latency_verifier.dart';
 export 'services/location_consensus.dart';
+export 'services/provider_profiles.dart';
 export 'ui/home_page.dart';
 export 'ui/widgets/cluster_map_card.dart';
 export 'ui/widgets/collapsible_section.dart';
@@ -20,6 +22,7 @@ void main() {
 class IpGeolocationApp extends StatelessWidget {
   final LookupFn? lookupFn;
   final LookupStreamFn? lookupStreamFn;
+  final LatencyVerifyFn? latencyVerifyFn;
   final Duration splashDuration;
   final TileProvider? tileProvider;
 
@@ -27,6 +30,7 @@ class IpGeolocationApp extends StatelessWidget {
     super.key,
     this.lookupFn,
     this.lookupStreamFn,
+    this.latencyVerifyFn,
     this.splashDuration = const Duration(milliseconds: 1100),
     this.tileProvider,
   });
@@ -58,6 +62,7 @@ class IpGeolocationApp extends StatelessWidget {
       home: IpGeolocationHomePage(
         lookupFn: lookupFn,
         lookupStreamFn: lookupStreamFn,
+        latencyVerifyFn: latencyVerifyFn,
         splashDuration: splashDuration,
         tileProvider: tileProvider,
       ),

@@ -30,11 +30,12 @@
 
 ## What IPGeo Does
 
-Single IP geolocation databases often disagree by city, region, or even country. **IPGeo** queries **10 independent IP geolocation services** simultaneously and brings their answers together in one clear view:
+Single IP geolocation databases often disagree by city, region, or even country—especially for leased or re-homed IP blocks. **IPGeo** queries multiple independent geolocation services simultaneously (10 on the Web, 11 on Android) and combines their answers with physics-based latency checks in one clear view:
 
 - **Automatic IP Detection** — Instantly detects your public **IPv4** and **IPv6** addresses on launch, with one-tap switching on dual-stack networks.
 - **Custom IP Lookup** — Search any IPv4 or IPv6 address and return to your local connection anytime with a single tap.
-- **Geo Consensus** — Compares all responding providers, groups agreeing locations together, and highlights whether they reach full agreement, a majority, a plurality, or a tie.
+- **Trust-Weighted Geo Consensus** — Compares all responding providers, weights higher-accuracy sources more heavily, groups agreeing locations together, and displays a confidence indicator.
+- **Latency Verification** — Automatically pings conflicting location clusters from nearby probes to confirm physical proximity and flag unreachable/impossible locations.
 - **ASN & Network Owner** — Identifies the Autonomous System Number (ASN) and network operator behind the IP alongside each provider's reading.
 - **Interactive Cluster Maps** — Plots every provider's color-coded pin on a street map for each location cluster, with a full-screen interactive map mode for zooming and inspecting individual pins.
 - **Transparent Provider Breakdown** — Lists coordinates, ASN, owner, and response latency for every responding provider, while keeping any failed or unreachable sources cleanly tucked under **Unavailable**.

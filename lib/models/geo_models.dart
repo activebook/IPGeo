@@ -3,12 +3,12 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../services/provider_profiles.dart';
+
 const String kAppPackageId = 'io.github.activebook.ipgeo';
 
 const String kMapTileUrlTemplate =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
-
-const int kProviderCount = 10;
 
 const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
   statusBarColor: Color(0x00000000),
@@ -17,6 +17,58 @@ const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
   systemNavigationBarColor: Color(0xFFF8FAFC),
   systemNavigationBarIconBrightness: Brightness.dark,
 );
+
+enum ClusterVerdict { unknown, verified, plausible, ruledOut, anycast }
+
+enum ConsensusConfidence { high, medium, low }
+
+enum LatencyOutcome { verified, inconclusive, anycast, rateLimited, failed }
+
+class ProbeEvidence {
+  final String city;
+  final String country;
+  final double minRttMs;
+  final double? distanceKm;
+
+  const ProbeEvidence({
+    required this.city,
+    required this.country,
+    required this.minRttMs,
+    this.distanceKm,
+  });
+
+  String get locationLabel {
+    final c = city.trim();
+    if (c.isNotEmpty) return c;
+    final co = country.trim();
+    if (co.isNotEmpty) return co;
+    return 'Nearby';
+  }
+}
+
+class LatencyVerification {
+  final String ip;
+  final LatencyOutcome outcome;
+  final Map<int, ClusterVerdict> verdictsByGroupIndex;
+  final Map<int, ProbeEvidence> evidenceByGroupIndex;
+  final ProbeEvidence? bestEvidence;
+  final int ruledOutCount;
+  final DateTime measuredAt;
+  final bool pingBlocked;
+  final DateTime? rateLimitResetAt;
+
+  const LatencyVerification({
+    required this.ip,
+    required this.outcome,
+    required this.verdictsByGroupIndex,
+    this.evidenceByGroupIndex = const {},
+    this.bestEvidence,
+    required this.ruledOutCount,
+    required this.measuredAt,
+    this.pingBlocked = false,
+    this.rateLimitResetAt,
+  });
+}
 
 typedef LookupFn = Future<LookupResult> Function({
   String? customIp,
@@ -31,6 +83,11 @@ typedef LookupStreamFn = Stream<LookupResult> Function({
   String? knownIpv4,
   String? knownIpv6,
 });
+
+typedef LatencyVerifyFn = Future<LatencyVerification> Function(
+  String ip,
+  List<LocationGroup> groups,
+);
 
 bool isValidGeoCoordinatePair(double? lat, double? lng) {
   if (lat == null || lng == null) return false;
@@ -99,19 +156,53 @@ class ProviderEstimate {
 }
 
 class LocationGroup {
-  String city;
-  String region;
-  String country;
-  String displayLocation;
+  final String city;
+  final String region;
+  final String country;
+  final String displayLocation;
   final List<ProviderEstimate> providers;
+  final ClusterVerdict verdict;
+  final ProbeEvidence? evidence;
+  final int originIndex;
 
-  LocationGroup({
+  const LocationGroup({
     required this.city,
     required this.region,
     required this.country,
     required this.displayLocation,
     required this.providers,
+    this.verdict = ClusterVerdict.unknown,
+    this.evidence,
+    this.originIndex = 0,
   });
+
+  double get totalWeight => providers.fold<double>(
+        0.0,
+        (sum, p) => sum + ProviderProfiles.weightOf(p.providerName),
+      );
+
+  LocationGroup copyWith({
+    String? city,
+    String? region,
+    String? country,
+    String? displayLocation,
+    List<ProviderEstimate>? providers,
+    ClusterVerdict? verdict,
+    ProbeEvidence? evidence,
+    bool clearEvidence = false,
+    int? originIndex,
+  }) {
+    return LocationGroup(
+      city: city ?? this.city,
+      region: region ?? this.region,
+      country: country ?? this.country,
+      displayLocation: displayLocation ?? this.displayLocation,
+      providers: providers ?? this.providers,
+      verdict: verdict ?? this.verdict,
+      evidence: clearEvidence ? null : (evidence ?? this.evidence),
+      originIndex: originIndex ?? this.originIndex,
+    );
+  }
 
   /// Circular longitude mean keeps antimeridian clusters (+/-180) centered correctly.
   LatLng? get anchorLatLng {
@@ -150,9 +241,10 @@ class LookupResult {
   final String? selfIpv6;
   final bool isCustomLookup;
   final int lookupSeq;
-  final int completedProviders;
-  final int totalProviders;
+  final int? _completedProviders;
+  final int? _totalProviders;
   final bool isComplete;
+  final LatencyVerification? verification;
 
   const LookupResult({
     required this.queriedTarget,
@@ -167,8 +259,58 @@ class LookupResult {
     this.selfIpv6,
     this.isCustomLookup = false,
     this.lookupSeq = 0,
-    this.completedProviders = kProviderCount,
-    this.totalProviders = kProviderCount,
+    int? completedProviders,
+    int? totalProviders,
     this.isComplete = true,
-  });
+    this.verification,
+  })  : _completedProviders = completedProviders,
+        _totalProviders = totalProviders;
+
+  int get completedProviders =>
+      _completedProviders ?? ProviderProfiles.active.length;
+
+  int get totalProviders => _totalProviders ?? ProviderProfiles.active.length;
+
+  LookupResult copyWith({
+    String? queriedTarget,
+    List<ProviderEstimate>? estimates,
+    List<LocationGroup>? locationGroups,
+    List<ProviderEstimate>? failedProviders,
+    String? consensusSummary,
+    String? asnSummary,
+    bool clearAsnSummary = false,
+    String? detectedIp,
+    String? detectedIpv6,
+    bool clearDetectedIpv6 = false,
+    String? selfIpv4,
+    String? selfIpv6,
+    bool? isCustomLookup,
+    int? lookupSeq,
+    int? completedProviders,
+    int? totalProviders,
+    bool? isComplete,
+    LatencyVerification? verification,
+    bool clearVerification = false,
+  }) {
+    return LookupResult(
+      queriedTarget: queriedTarget ?? this.queriedTarget,
+      estimates: estimates ?? this.estimates,
+      locationGroups: locationGroups ?? this.locationGroups,
+      failedProviders: failedProviders ?? this.failedProviders,
+      consensusSummary: consensusSummary ?? this.consensusSummary,
+      asnSummary: clearAsnSummary ? null : (asnSummary ?? this.asnSummary),
+      detectedIp: detectedIp ?? this.detectedIp,
+      detectedIpv6:
+          clearDetectedIpv6 ? null : (detectedIpv6 ?? this.detectedIpv6),
+      selfIpv4: selfIpv4 ?? this.selfIpv4,
+      selfIpv6: selfIpv6 ?? this.selfIpv6,
+      isCustomLookup: isCustomLookup ?? this.isCustomLookup,
+      lookupSeq: lookupSeq ?? this.lookupSeq,
+      completedProviders: completedProviders ?? _completedProviders,
+      totalProviders: totalProviders ?? _totalProviders,
+      isComplete: isComplete ?? this.isComplete,
+      verification:
+          clearVerification ? null : (verification ?? this.verification),
+    );
+  }
 }

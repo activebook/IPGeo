@@ -8,6 +8,8 @@ import 'package:http/http.dart' as http;
 
 import '../models/geo_models.dart';
 import '../services/ip_geo_service.dart';
+import '../services/latency_verifier.dart';
+import '../services/location_consensus.dart';
 import 'widgets/cluster_map_card.dart';
 import 'widgets/collapsible_section.dart';
 import 'widgets/splash_and_skeleton.dart';
@@ -16,6 +18,7 @@ import 'widgets/summary_cards.dart';
 class IpGeolocationHomePage extends StatefulWidget {
   final LookupFn? lookupFn;
   final LookupStreamFn? lookupStreamFn;
+  final LatencyVerifyFn? latencyVerifyFn;
   final Duration splashDuration;
   final TileProvider? tileProvider;
 
@@ -23,6 +26,7 @@ class IpGeolocationHomePage extends StatefulWidget {
     super.key,
     this.lookupFn,
     this.lookupStreamFn,
+    this.latencyVerifyFn,
     this.splashDuration = const Duration(milliseconds: 1100),
     this.tileProvider,
   });
@@ -32,7 +36,10 @@ class IpGeolocationHomePage extends StatefulWidget {
 }
 
 class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
+  static const Duration _verifyCacheTtl = Duration(minutes: 30);
+
   final TextEditingController _ipController = TextEditingController();
+  final Map<String, LatencyVerification> _verifyCache = {};
 
   late bool _showSplash;
   bool _splashCountdownStarted = false;
@@ -40,14 +47,18 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   Timer? _splashTimer;
   bool _showSearch = false;
   bool _loading = false;
+  bool _verifyingLatency = false;
   String? _inputError;
   LookupResult? _result;
   String? _selfIpv4;
   String? _selfIpv6;
   String? _activeTargetIp;
   http.Client? _activeClient;
+  http.Client? _activeVerifyClient;
   StreamSubscription<LookupResult>? _lookupSub;
   int _lookupSeq = 0;
+  int _verifySeq = 0;
+  int? _settledVerifiedSeq;
 
   @override
   void initState() {
@@ -76,7 +87,16 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     }
   }
 
+  void _cancelActiveVerification() {
+    _verifySeq++;
+    _activeVerifyClient?.close();
+    _activeVerifyClient = null;
+    _verifyingLatency = false;
+  }
+
   void _cancelActiveLookup() {
+    _cancelActiveVerification();
+    _settledVerifiedSeq = null;
     _lookupSub?.cancel();
     _lookupSub = null;
     _activeClient?.close();
@@ -129,14 +149,16 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         knownIpv6: _selfIpv6,
       );
       if (!mounted || reqSeq != _lookupSeq) return;
+      final normalized = _ensureDistinctOriginIndices(res);
       setState(() {
         if (ip.isEmpty) {
-          _selfIpv4 = res.selfIpv4;
-          _selfIpv6 = res.selfIpv6;
+          _selfIpv4 = normalized.selfIpv4;
+          _selfIpv6 = normalized.selfIpv6;
         }
-        _result = res;
+        _result = normalized;
         _loading = false;
       });
+      _onLookupSettled(normalized, reqSeq);
       return;
     }
 
@@ -173,16 +195,31 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     _lookupSub = stream.listen(
       (res) {
         if (!mounted || reqSeq != _lookupSeq) return;
+        final normalized = _ensureDistinctOriginIndices(res);
+        final prev = _result;
+        final next = (res.isComplete &&
+                _settledVerifiedSeq == reqSeq &&
+                prev?.verification != null &&
+                normalized.verification == null &&
+                prev!.verification!.ip == normalized.detectedIp &&
+                prev.verification!.verdictsByGroupIndex.length ==
+                    normalized.locationGroups.length)
+            ? _applyVerificationToResult(normalized, prev.verification!)
+            : normalized;
+
         setState(() {
           if (ip.isEmpty) {
-            _selfIpv4 = res.selfIpv4;
-            _selfIpv6 = res.selfIpv6;
+            _selfIpv4 = next.selfIpv4;
+            _selfIpv6 = next.selfIpv6;
           }
-          _result = res;
-          if (res.isComplete) {
+          _result = next;
+          if (next.isComplete) {
             _loading = false;
           }
         });
+        if (next.isComplete && _settledVerifiedSeq != reqSeq) {
+          _onLookupSettled(next, reqSeq);
+        }
       },
       onError: (_) {
         if (mounted && reqSeq == _lookupSeq) {
@@ -200,6 +237,178 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     );
 
     return doneCompleter.future;
+  }
+
+  LookupResult _ensureDistinctOriginIndices(LookupResult res) {
+    final groups = res.locationGroups;
+    if (groups.isEmpty) return res;
+    final seen = <int>{};
+    var hasDuplicates = false;
+    for (final g in groups) {
+      if (!seen.add(g.originIndex)) {
+        hasDuplicates = true;
+        break;
+      }
+    }
+    if (!hasDuplicates) return res;
+    return res.copyWith(
+      locationGroups: [
+        for (var i = 0; i < groups.length; i++)
+          groups[i].copyWith(originIndex: i),
+      ],
+    );
+  }
+
+  void _onLookupSettled(LookupResult res, int reqSeq) {
+    if (_settledVerifiedSeq == reqSeq) return;
+    _settledVerifiedSeq = reqSeq;
+
+    if (res.verification != null || res.locationGroups.isEmpty) return;
+    if (!IpGeoService.isValidIp(res.detectedIp) ||
+        IpGeoService.isPrivateOrReservedIp(res.detectedIp)) {
+      return;
+    }
+
+    final cached = _verifyCache[res.detectedIp];
+    if (cached != null &&
+        DateTime.now().difference(cached.measuredAt) < _verifyCacheTtl &&
+        cached.outcome != LatencyOutcome.failed &&
+        cached.outcome != LatencyOutcome.rateLimited &&
+        cached.verdictsByGroupIndex.length == res.locationGroups.length) {
+      final applied = _applyVerificationToResult(res, cached);
+      setState(() {
+        _result = applied;
+      });
+      return;
+    }
+
+    if (LocationConsensus.hasConflict(res.locationGroups)) {
+      unawaited(
+        _triggerLatencyVerification(
+          res.detectedIp,
+          res.locationGroups,
+          reqSeq,
+        ),
+      );
+    }
+  }
+
+  LookupResult _applyVerificationToResult(
+    LookupResult res,
+    LatencyVerification verification,
+  ) {
+    final hasAnyVerdict = verification.verdictsByGroupIndex.isNotEmpty;
+    final updatedGroups = <LocationGroup>[
+      for (var i = 0; i < res.locationGroups.length; i++)
+        () {
+          final g = res.locationGroups[i];
+          final verdict = verification.verdictsByGroupIndex[i] ??
+              (hasAnyVerdict ? ClusterVerdict.plausible : g.verdict);
+          final evidence = verification.evidenceByGroupIndex[i] ??
+              (verdict == ClusterVerdict.verified
+                  ? verification.bestEvidence
+                  : g.evidence);
+          return g.copyWith(
+            verdict: verdict,
+            evidence: evidence,
+          );
+        }(),
+    ];
+    final ranked = hasAnyVerdict
+        ? LocationConsensus.rank(updatedGroups)
+        : updatedGroups;
+    final validCount = res.estimates.where((e) => e.isSuccess).length;
+    return res.copyWith(
+      locationGroups: ranked,
+      consensusSummary: LocationConsensus.summarize(ranked, validCount),
+      verification: verification,
+    );
+  }
+
+  Future<void> _triggerLatencyVerification(
+    String ip,
+    List<LocationGroup> groups,
+    int reqSeq, {
+    bool forceRefresh = false,
+  }) async {
+    if (!mounted || reqSeq != _lookupSeq) return;
+    if (!IpGeoService.isValidIp(ip) || IpGeoService.isPrivateOrReservedIp(ip)) {
+      return;
+    }
+
+    if (!forceRefresh) {
+      final cached = _verifyCache[ip];
+      if (cached != null &&
+          DateTime.now().difference(cached.measuredAt) < _verifyCacheTtl &&
+          cached.outcome != LatencyOutcome.failed &&
+          cached.outcome != LatencyOutcome.rateLimited &&
+          cached.verdictsByGroupIndex.length == groups.length) {
+        final current = _result;
+        if (current != null && current.lookupSeq == reqSeq) {
+          setState(() {
+            _result = _applyVerificationToResult(current, cached);
+          });
+        }
+        return;
+      }
+    }
+
+    _cancelActiveVerification();
+    final myVerifySeq = ++_verifySeq;
+    setState(() {
+      _verifyingLatency = true;
+    });
+
+    final verifyClient =
+        widget.latencyVerifyFn == null ? http.Client() : null;
+    _activeVerifyClient = verifyClient;
+
+    LatencyVerification verification;
+    try {
+      if (widget.latencyVerifyFn != null) {
+        verification = await widget.latencyVerifyFn!(ip, groups);
+      } else {
+        verification = await const LatencyVerifier().verify(
+          ip,
+          groups,
+          client: verifyClient,
+        );
+      }
+    } catch (_) {
+      verification = LatencyVerification(
+        ip: ip,
+        outcome: LatencyOutcome.failed,
+        verdictsByGroupIndex: const {},
+        ruledOutCount: 0,
+        measuredAt: DateTime.now(),
+      );
+    } finally {
+      verifyClient?.close();
+      if (identical(_activeVerifyClient, verifyClient)) {
+        _activeVerifyClient = null;
+      }
+    }
+
+    if (!mounted || myVerifySeq != _verifySeq || reqSeq != _lookupSeq) return;
+
+    if (verification.outcome != LatencyOutcome.failed) {
+      _verifyCache[ip] = verification;
+    }
+
+    final current = _result;
+    setState(() {
+      _verifyingLatency = false;
+      if (current != null &&
+          current.lookupSeq == reqSeq &&
+          current.detectedIp == ip) {
+        // Apply against the same list passed to verify when available so
+        // verdictsByGroupIndex matches exact indices.
+        final baseRes = identical(current.locationGroups, groups)
+            ? current
+            : current.copyWith(locationGroups: groups);
+        _result = _applyVerificationToResult(baseRes, verification);
+      }
+    });
   }
 
   Future<void> _copyToClipboard(String text, String label) async {
@@ -484,6 +693,19 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   Widget _buildMinimalSummary(LookupResult result) {
     final effectiveSelfIpv4 = result.selfIpv4 ?? _selfIpv4;
     final effectiveSelfIpv6 = result.selfIpv6 ?? _selfIpv6;
+    final hasGroups = result.locationGroups.isNotEmpty;
+    final isVerified = result.verification?.outcome == LatencyOutcome.verified ||
+        result.locationGroups.any((g) => g.verdict == ClusterVerdict.verified);
+    final confidence = hasGroups
+        ? LocationConsensus.confidence(
+            result.locationGroups,
+            verified: isVerified,
+          )
+        : null;
+    final canShowLatencyRow = result.isComplete &&
+        hasGroups &&
+        IpGeoService.isValidIp(result.detectedIp) &&
+        !IpGeoService.isPrivateOrReservedIp(result.detectedIp);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -505,6 +727,19 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           iconColor: const Color(0xFF059669),
           iconBgColor: const Color(0xFFECFDF5),
           iconBorderColor: const Color(0xFFD1FAE5),
+          confidence: confidence,
+          footer: canShowLatencyRow
+              ? LatencyStatusRow(
+                  isVerifying: _verifyingLatency,
+                  verification: result.verification,
+                  onVerify: () => _triggerLatencyVerification(
+                    result.detectedIp,
+                    result.locationGroups,
+                    result.lookupSeq,
+                    forceRefresh: true,
+                  ),
+                )
+              : null,
           onTap: result.consensusSummary != 'Unavailable'
               ? () => _copyToClipboard(result.consensusSummary, 'location')
               : null,
@@ -547,9 +782,11 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         else
           for (var i = 0; i < locationGroups.length; i++) ...[
             ClusterMapCard(
-              key: ValueKey('cluster:${result.lookupSeq}:$i'),
+              key: ValueKey(
+                'cluster:${result.lookupSeq}:${locationGroups[i].originIndex}',
+              ),
               lookupSeq: result.lookupSeq,
-              clusterIndex: i,
+              clusterIndex: locationGroups[i].originIndex,
               detectedIp: result.detectedIp,
               group: locationGroups[i],
               mapHeight: mapHeight,

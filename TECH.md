@@ -29,8 +29,10 @@ This document covers the technical architecture, data sources, consensus algorit
 │   ├── main.dart                    # Application entry, MaterialApp theme, public exports
 │   ├── models/geo_models.dart       # Core models, validation helpers, circular centroid math, constants
 │   ├── services/
-│   │   ├── ip_geo_service.dart      # IP/CIDR checks, parallel IPv4/IPv6 + 10-provider fetcher, ASN/error normalization
-│   │   └── location_consensus.dart  # Unicode location normalization, alias resolution, proximity grouping
+│   │   ├── ip_geo_service.dart      # IP/CIDR checks, parallel IPv4/IPv6 + 10/11-provider fetcher, ASN/error normalization
+│   │   ├── location_consensus.dart  # Unicode location normalization, alias resolution, proximity grouping, weighted ranking
+│   │   ├── provider_profiles.dart   # Provider trust tiers, weights, platform availability (single source of truth)
+│   │   └── latency_verifier.dart    # Globalping RTT measurements + speed-of-light cluster verification
 │   └── ui/
 │       ├── home_page.dart           # Main state, request cancellation, pull/tap refresh, clipboard actions
 │       └── widgets/
@@ -57,14 +59,14 @@ This document covers the technical architecture, data sources, consensus algorit
    - Non-empty input is strictly validated with `IpGeoService.isValidIp` (IPv4/IPv6) and screened with `IpGeoService.isPrivateOrReservedIp` (blocking RFC1918, loopback, CGNAT, link-local, ULA, and multicast addresses before making external requests).
 2. **Self IP discovery (local lookup)**:
    - Fires `https://api.ipify.org?format=json` (`3s` timeout) and `https://api6.ipify.org?format=json` (`1200ms` timeout) in parallel without inheriting stale IPs across network changes.
-   - As soon as IPv4 resolves, all 10 providers launch immediately against `queryIp` while IPv6 discovery completes concurrently alongside them—avoiding stalls on IPv4-only networks that drop IPv6 packets.
+   - As soon as IPv4 resolves, all active providers launch immediately against `queryIp` while IPv6 discovery completes concurrently alongside them—avoiding stalls on IPv4-only networks that drop IPv6 packets.
    - All providers query the single active resolved IP (`selfIpv4 ?? selfIpv6 ?? ''`) so dual-stack connections never mix IPv4 and IPv6 coordinates in one lookup.
 3. **Parallel provider fan-out & progressive streaming (`5s` cap)**:
-   - All 10 provider requests launch concurrently with a per-provider **`5s` timeout** (`_timeout = Duration(seconds: 5)`) and stopwatch latency tracking.
-   - `IpGeoService.lookupStream(...)` returns a `Stream<LookupResult>` backed by a `StreamController`, where each snapshot carries `completedProviders`, `totalProviders` (`10`), and `isComplete`.
+   - All provider requests (`ProviderProfiles.active`: 10 on Web, 11 on Android including `ip-api.com`) launch concurrently with a per-provider **`5s` timeout** (`_timeout = Duration(seconds: 5)`) and stopwatch latency tracking.
+   - `IpGeoService.lookupStream(...)` returns a `Stream<LookupResult>` backed by a `StreamController`, where each snapshot carries `completedProviders`, `totalProviders` (`ProviderProfiles.active.length`), and `isComplete`.
    - **Emission coalescing**:
      - The **first valid estimate** emits immediately (`0 ms` debounce) so the UI leaves the skeleton state as soon as usable coordinates arrive.
-     - Subsequent provider arrivals are coalesced over a **`250 ms` window** (flushing immediately once all 10 providers and any concurrent IPv6 probe finish) to avoid excessive consensus recomputation and UI churn.
+     - Subsequent provider arrivals are coalesced over a **`250 ms` window** (flushing immediately once all active providers and any concurrent IPv6 probe finish) to avoid excessive consensus recomputation and UI churn.
    - `IpGeoService.lookup(...)` remains available as a `Future<LookupResult>` wrapper (`lookupStream(...).last`) for callers and tests that only need the final settled result.
 4. **Validation & error normalization**:
    - Coordinates are validated by `isValidGeoCoordinatePair` (rejecting `null`, `NaN`, `Infinity`, out-of-range values, and `(0.0, 0.0)` null-island placeholders).
@@ -75,20 +77,37 @@ This document covers the technical architecture, data sources, consensus algorit
 
 ### Geolocation Providers
 
-| Provider | Endpoint (Custom IP) | Coordinate Fields | ASN / Owner Fields |
-| :--- | :--- | :--- | :--- |
-| **ipwho.is** | `https://ipwho.is/{ip}` | `latitude`, `longitude` | `connection.asn`, `connection.org` / `isp` |
-| **GeoJS** | `https://get.geojs.io/v1/ip/geo/{ip}.json` | `latitude`, `longitude` | `asn`, `organization_name` / split `organization` |
-| **ipapi.co** | `https://ipapi.co/{ip}/json/` | `latitude`, `longitude` | `asn`, `org` |
-| **FreeIPAPI** | `https://freeipapi.com/api/json/{ip}` | `latitude`, `longitude` | `asn`, `asnOrganization` |
-| **IP.SB** | `https://api.ip.sb/geoip/{ip}` | `latitude`, `longitude` | `asn`, `asn_organization` / `isp` / `organization` |
-| **IPinfo.io** | `https://ipinfo.io/{ip}/json` | `loc` (`"lat,lng"`) | Split `org` (`"AS15169 Google LLC"`) |
-| **IP2Location.io** | `https://api.ip2location.io/?ip={ip}` | `latitude`, `longitude` | `asn`, `as` |
-| **IPLocate.io** | `https://iplocate.io/api/lookup/{ip}` | `latitude`, `longitude` | `asn.asn`, `company.name` / `asn.name` / `org` |
-| **IPQuery.io** | `https://api.ipquery.io/{ip}?format=json` | `location.latitude`, `location.longitude` | `isp.asn`, `isp.org` / `isp.isp` |
-| **ip.guide** | `https://ip.guide/{ip}` | `location.latitude`, `location.longitude` | `network.autonomous_system.asn`, `organization` / `name` |
+| Provider | Endpoint (Custom IP) | Coordinate Fields | ASN / Owner Fields | Trust weight | Platforms |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **ipwho.is** | `https://ipwho.is/{ip}` | `latitude`, `longitude` | `connection.asn`, `connection.org` / `isp` | `1.0` | Web, Android |
+| **GeoJS** | `https://get.geojs.io/v1/ip/geo/{ip}.json` | `latitude`, `longitude` | `asn`, `organization_name` / split `organization` | **`3.0`** | Web, Android |
+| **ipapi.co** | `https://ipapi.co/{ip}/json/` | `latitude`, `longitude` | `asn`, `org` | `1.0` | Web, Android |
+| **FreeIPAPI** | `https://freeipapi.com/api/json/{ip}` | `latitude`, `longitude` | `asn`, `asnOrganization` | `1.0` | Web, Android |
+| **IP.SB** | `https://api.ip.sb/geoip/{ip}` | `latitude`, `longitude` | `asn`, `asn_organization` / `isp` / `organization` | **`3.0`** | Web, Android |
+| **IPinfo.io** | `https://ipinfo.io/{ip}/json` | `loc` (`"lat,lng"`) | Split `org` (`"AS15169 Google LLC"`) | `1.0` | Web, Android |
+| **IP2Location.io** | `https://api.ip2location.io/?ip={ip}` | `latitude`, `longitude` | `asn`, `as` | `1.0` | Web, Android |
+| **IPLocate.io** | `https://iplocate.io/api/lookup/{ip}` | `latitude`, `longitude` | `asn.asn`, `company.name` / `asn.name` / `org` | `1.0` | Web, Android |
+| **IPQuery.io** | `https://api.ipquery.io/{ip}?format=json` | `location.latitude`, `location.longitude` | `isp.asn`, `isp.org` / `isp.isp` | `1.0` | Web, Android |
+| **ip.guide** | `https://ip.guide/{ip}` | `location.latitude`, `location.longitude` | `network.autonomous_system.asn`, `organization` / `name` | **`3.0`** | Web, Android |
+| **ip-api.com** *(new)* | `http://ip-api.com/json/{ip}?fields=status,message,country,regionName,city,lat,lon,timezone,isp,org,as,query` (self: `http://ip-api.com/json/?fields=…`) | `lat`, `lon` | Split `as` (`"AS206264 Amarutu Technology Ltd"`), owner from `as` remainder → `org` → `isp` | **`3.0`** | **Android only** |
 
 > Note: On Flutter Web, browser CORS policies govern which public endpoints respond directly from the client; providers blocked by CORS or rate limits are cleanly caught and reported under `Unavailable`.
+
+#### `ip-api.com` integration notes (new provider)
+- **Free tier is HTTP-only**: `https://ip-api.com/...` returns `403` (Pro only). `http://ip-api.com` returns `200` with `Access-Control-Allow-Origin: *`, rate limit `45 req/min` per client IP (`X-Rl`, `X-Ttl` headers; `429` when exceeded).
+- **Web**: HTTPS pages (GitHub Pages) cannot call HTTP endpoints (mixed-content block). Therefore the provider is **excluded from the Web provider list entirely** (gate with `kIsWeb` from `package:flutter/foundation.dart`), not reported as a failure.
+- **Android**: Android 9+ blocks cleartext by default. Add `android/app/src/main/res/xml/network_security_config.xml` permitting cleartext **only** for `ip-api.com` and reference it via `android:networkSecurityConfig="@xml/network_security_config"` on `<application>` in `AndroidManifest.xml`. Never enable global `usesCleartextTraffic`.
+  ```xml
+  <?xml version="1.0" encoding="utf-8"?>
+  <network-security-config>
+      <domain-config cleartextTrafficPermitted="true">
+          <domain includeSubdomains="false">ip-api.com</domain>
+      </domain-config>
+  </network-security-config>
+  ```
+- **Parsing**: `status == "fail"` → error from `message` (sanitized via `formatError`, e.g. `invalid query`, `reserved range`). Map `regionName` → region, `city`, `country`, `timezone`, `lat`/`lon` (validated with `isValidGeoCoordinatePair`).
+- **Provider color**: add one distinct marker color to the provider palette (DESIGN §2) that does not collide with existing ones (suggest `#BE185D`, pink-700).
+- **Provider count**: replace the constant `kProviderCount = 10` with `ProviderProfiles.active.length` (10 on Web, 11 on Android). All UI copy, the header progress pill (`n/11`), tests, and `LookupResult.totalProviders` must derive from it — no hard-coded `10`.
 
 ---
 
@@ -106,6 +125,114 @@ This document covers the technical architecture, data sources, consensus algorit
 
 - Normalizes integer and string ASNs into canonical `AS<digits>` format (rejecting `0` and placeholders) and splits combined strings such as `AS15169 Google LLC`.
 - Selects the highest-frequency ASN (alphabetical tie-break) across valid estimates and pairs it with the most frequently reported owner name for that ASN (breaking owner ties in favor of the more descriptive/longer string, then lexicographically).
+- **Weighted owner selection (new)**: ASN and owner frequencies are counted as **sums of provider trust weights** (`ProviderProfiles.weightOf`) instead of raw counts; tie-breaks unchanged.
+
+### Trust-Weighted Location Consensus (new)
+
+Motivation and UX: see DESIGN §7. Implementation contract:
+
+1. **`lib/services/provider_profiles.dart`** — single source of truth:
+   ```dart
+   enum TrustTier { high, standard }
+
+   class ProviderProfile {
+     final String name;          // must equal ProviderEstimate.providerName exactly
+     final TrustTier tier;
+     final bool webSupported;    // false for ip-api.com
+     const ProviderProfile(this.name, this.tier, {this.webSupported = true});
+     double get weight => tier == TrustTier.high ? 3.0 : 1.0;
+   }
+
+   class ProviderProfiles {
+     static const double highTrustWeight = 3.0;
+     static const double standardWeight = 1.0;
+     static const List<ProviderProfile> all = [ /* 11 entries, order = UI order */ ];
+     static List<ProviderProfile> get active =>
+         kIsWeb ? all.where((p) => p.webSupported).toList() : all;
+     static double weightOf(String providerName); // unknown names → standardWeight
+     static bool isHighTrust(String providerName);
+   }
+   ```
+   - High tier: `ip-api.com`, `IP.SB`, `GeoJS`, `ip.guide`. All others standard.
+   - Make `active` overridable for tests (e.g., `ProviderProfiles.debugOverridePlatformIsWeb`, reset in `tearDown`) so both Web (10) and Android (11) sets are testable from the VM.
+2. **`LocationGroup`** (`geo_models.dart`) gains:
+   - `double get totalWeight` — sum of `ProviderProfiles.weightOf(p.providerName)`.
+   - `ClusterVerdict verdict` (`unknown | verified | plausible | ruledOut | anycast`, default `unknown`) and `ProbeEvidence? evidence` (best probe city/country, `minRttMs`, distance km). Keep the class immutable — add `copyWith`.
+3. **`LocationConsensus.group(...)`**: clustering logic is **unchanged**; only the final sort changes to `rank(groups)`:
+   1. non-`ruledOut` before `ruledOut`;
+   2. `verified` before others;
+   3. higher `totalWeight`;
+   4. higher provider count;
+   5. `displayLocation` alphabetical (deterministic).
+4. **`LocationConsensus.summarize(groups, validCount)`**:
+   - `totalWeight` = sum over **non-ruled-out** groups.
+   - Single cluster (`groups.length == 1`) → `'<loc> (<n>/<valid> agree)'` (unchanged string for single cluster to keep existing tests stable).
+   - Else `share = top.totalWeight / totalWeight`; label = `tie` if `top.totalWeight == second.totalWeight` (compare with `1e-9` epsilon), `weighted majority` if `share > 0.5`, else `weighted plurality` → `'<loc> (<n>/<valid> · <label>)'`.
+5. **Confidence** — new pure function `LocationConsensus.confidence(groups, {required bool verified}) → ConsensusConfidence { high, medium, low }` exactly per DESIGN §7.2 table. "Conflict" = two non-ruled-out groups with anchors `> 500 km` apart (`kConflictDistanceKm = 500`).
+6. The streaming pipeline (`lookupStream`) keeps calling `group` + `summarize` per snapshot, so weighting applies progressively at no extra cost.
+
+### Latency Verification via Globalping (new)
+
+**Service**: `lib/services/latency_verifier.dart` → `class LatencyVerifier` with an injectable `http.Client` and `Duration` knobs (for tests).
+
+**API facts (verified 2026-12)**:
+- `POST https://api.globalping.io/v1/measurements` → `202` + `{ "id": "…" }`; CORS `Access-Control-Allow-Origin: *` (works on Web and Android, HTTPS).
+- `GET https://api.globalping.io/v1/measurements/{id}` → `status: "in-progress" | "finished"`; `results[].probe.{city,country,latitude,longitude}`, `results[].result.stats.{min,avg,loss}` (ping).
+- Anonymous limit: **250 probes / hour per IP** (`X-RateLimit-Remaining`, `X-RateLimit-Reset` headers, `429` when exceeded). Each probe counts.
+
+**Algorithm**:
+1. **Trigger** (orchestrated in `home_page.dart`, *not* inside `lookupStream`, so `lookup()`/streaming semantics stay untouched):
+   - Only after `LookupResult.isComplete == true`, only for public IPs, only when `locationGroups.length >= 2` with a conflict (`> 500 km`) → **auto**.
+   - Otherwise expose a manual `Verify by latency` action (DESIGN §7.3).
+   - Skip entirely when the in-memory cache has a result for the same IP `< 30 min` old (`Map<String, LatencyVerification>` keyed by IP).
+2. **Candidate selection**: up to **3** top-ranked groups whose anchors are mutually `> 500 km` apart.
+3. **Measurement** (one POST for all candidates):
+   ```json
+   {
+     "type": "ping",
+     "target": "<ip>",
+     "locations": [
+       { "magic": "<city>, <country>", "limit": 1 },
+       { "magic": "<country>", "limit": 1 }
+     ],
+     "measurementOptions": { "packets": 3 }
+   }
+   ```
+   Two location entries per candidate (city-level first, country-level fallback) ⇒ max **6 probes per verification** (~40 verifications/hour). If the city is empty use only the country entry. On `422` (no matching probes), retry once using country-only entries.
+4. **Polling**: `GET` every `500 ms` until `status == "finished"`, overall budget **`8 s`** (`verifyTimeout`). Probes still pending at the deadline are ignored.
+5. **Per-probe bound**: use `stats.min` (never `avg`). Skip probes with `loss == 100` or null `min`.
+   - `maxDistanceKm = minRtt_ms * 100` (≈ 200 km/ms fiber, round trip halved) **+ 50 km** slack for probe-location imprecision.
+6. **Verdict per candidate group** (distance = Haversine from probe to `group.anchorLatLng`):
+   - `ruledOut` — **any** valid probe's bound is smaller than `distance(probe, anchor) − LocationConsensus.maxGroupSpreadKm`.
+   - `verified` — not ruled out **and** some probe with `minRtt ≤ 10 ms` lies within `1,000 km` of the anchor.
+   - `plausible` — otherwise (consistent but unconfirmed).
+   - Groups that were not candidates (small, < 500 km from a candidate) inherit the verdict of the nearest candidate if within `500 km`, else are tested against all probe bounds the same way.
+7. **Anycast detection**: if ≥ 2 candidate groups `> 2,000 km` apart each have a probe with `minRtt ≤ 10 ms`, mark **all** groups `anycast`, do **not** rule anything out, and report `LatencyOutcome.anycast`.
+8. **ICMP blocked**: if all probes report `loss == 100`, retry once with `"measurementOptions": { "packets": 3, "protocol": "TCP", "port": 443 }`. Still nothing → `LatencyOutcome.inconclusive`.
+9. **Result model**:
+   ```dart
+   enum LatencyOutcome { verified, inconclusive, anycast, rateLimited, failed }
+   class LatencyVerification {
+     final String ip;
+     final LatencyOutcome outcome;
+     final Map<int, ClusterVerdict> verdictsByGroupIndex; // index into the input groups list
+     final ProbeEvidence? bestEvidence;                   // lowest-RTT probe, for the status row
+     final int ruledOutCount;
+     final DateTime measuredAt;
+   }
+   ```
+   `LookupResult` gains `LatencyVerification? verification` plus `copyWith`. `home_page.dart` applies verdicts via `LocationGroup.copyWith`, re-runs `LocationConsensus.rank` + `summarize`, and `setState`s the new result. Keep `ClusterMapCard` keys stable across re-ranking: add an `int originIndex` to `LocationGroup` (its index in the settled, pre-verification list) and key cards as `cluster:${lookupSeq}:${group.originIndex}` so verification re-ordering moves existing map widgets instead of remounting them (during streaming `originIndex` equals the current list index, preserving today's behavior).
+10. **Errors**: `429` → `rateLimited` (show Retry after `X-RateLimit-Reset`); network/timeout/5xx → `failed`. Messages pass through `IpGeoService.formatError` (no URIs).
+11. **Cancellation**: a new lookup, refresh, or dispose cancels the in-flight verification (`_verifySeq` guard + closing its `http.Client`), mirroring `_cancelActiveLookup()`.
+12. **Injection for tests**: `IpGeolocationApp`/`HomePage` accept an optional `LatencyVerifyFn` typedef (`Future<LatencyVerification> Function(String ip, List<LocationGroup> groups)`).
+
+### Required Tests (`test/ip_geo_test.dart`)
+- `ProviderProfiles`: Web set has 10 entries without `ip-api.com`; Android set has 11; `weightOf` for each high-trust name is `3.0`, unknown name `1.0`.
+- Weighted ranking: 4 high-trust Tokyo vs 5 standard Utah → Tokyo first, summary `'… (4/9 · weighted majority)'`; equal weights → `tie`; single cluster string unchanged.
+- `ip-api.com` parser: success payload, `status: fail` payload, `429`.
+- `LatencyVerifier` with `MockClient`: (a) Tokyo `7.7 ms` / Utah `158 ms` → Utah `ruledOut`, Tokyo `verified`, `ruledOutCount == 1`; (b) all `loss: 100` twice → `inconclusive` and the TCP retry body was sent; (c) two far-apart `< 10 ms` probes → `anycast`, nothing ruled out; (d) `429` → `rateLimited`; (e) polling exceeds budget → uses finished probes only / `failed` if none; (f) `422` triggers country-only retry.
+- Confidence: verified → high; unresolved conflict → low.
+- Widget: auto-verification shows `Verifying by latency…` then `Verified · Tokyo probe 7.7 ms · 1 cluster ruled out`; ruled-out card shows `Ruled out` badge and sorts last; high-trust provider row shows the verified glyph; no `CircularProgressIndicator` anywhere.
 
 ---
 
@@ -113,7 +240,7 @@ This document covers the technical architecture, data sources, consensus algorit
 
 - **Map Layer Isolation & Streaming Stability**:
   - Inline `FlutterMap` instances are wrapped in `RepaintBoundary` + `ClipRect` instead of `Card(clipBehavior: Clip.antiAlias)`, preventing raster tile re-clipping when adjacent widgets animate.
-  - `FlutterMap` is keyed per cluster (`ValueKey('$lookupSeq:$detectedIp:${group.displayLocation}')`) rather than by the full provider coordinate list so streaming marker arrivals update `MarkerLayer` in place without remounting the map or reloading tiles; camera bounds adjust smoothly via `MapController` only when new pins expand bounds.
+  - `FlutterMap` is keyed per cluster (`ValueKey('$lookupSeq:$detectedIp:${group.originIndex}')`) rather than by the full provider coordinate list so streaming marker arrivals update `MarkerLayer` in place and verification re-ordering preserves tiles without remounting the map; camera bounds adjust smoothly via `MapController` only when new pins expand bounds.
 - **Custom Collapsible Sections (`CollapsibleSection`)**: Replaces Material `ExpansionTile` with a lightweight `SizeTransition` (`150ms`, `Curves.easeOutCubic`) and a `RepaintBoundary`-cached body keyed on list identity, preserving expand/collapse state across streaming updates while refreshing rows cleanly when `items` changes.
 - **Web Boot Splash Removal**: A `flutter-first-frame` listener in `web/index.html` removes `#boot-splash` from the DOM once Flutter paints its first frame.
 - **Shimmer Skeleton (`SkeletonLoadingView`)**: Driven by a single `AnimationController` (`1350ms` repeat) updating linear gradients across lightweight placeholder containers.

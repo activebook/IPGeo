@@ -1,6 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../models/geo_models.dart';
+
 class DetectedIpCard extends StatelessWidget {
   final String primaryIp;
   final String? selfIpv4;
@@ -220,6 +222,8 @@ class StatTile extends StatelessWidget {
   final Color iconColor;
   final Color iconBgColor;
   final Color iconBorderColor;
+  final ConsensusConfidence? confidence;
+  final Widget? footer;
   final VoidCallback? onTap;
 
   const StatTile({
@@ -230,6 +234,8 @@ class StatTile extends StatelessWidget {
     required this.iconColor,
     required this.iconBgColor,
     required this.iconBorderColor,
+    this.confidence,
+    this.footer,
     this.onTap,
   });
 
@@ -241,60 +247,343 @@ class StatTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         side: const BorderSide(color: Color(0xFFE2E8F0)),
       ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          child: Row(
-            children: [
-              Container(
-                width: 30,
-                height: 30,
-                decoration: BoxDecoration(
-                  color: iconBgColor,
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: iconBorderColor),
-                ),
-                child: Icon(icon, size: 16, color: iconColor),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
-                        color: Color(0xFF64748B),
-                      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            onTap: onTap,
+            borderRadius: footer == null
+                ? BorderRadius.circular(14)
+                : const BorderRadius.vertical(top: Radius.circular(14)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              child: Row(
+                children: [
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      color: iconBgColor,
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(color: iconBorderColor),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      value,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF0F172A),
-                      ),
+                    child: Icon(icon, size: 16, color: iconColor),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          label,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w500,
+                            color: Color(0xFF64748B),
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            if (confidence != null) ...[
+                              _ConfidenceDot(confidence: confidence!),
+                              const SizedBox(width: 6),
+                            ],
+                            Expanded(
+                              child: Text(
+                                value,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF0F172A),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (onTap != null) ...[
+                    const SizedBox(width: 8),
+                    const Icon(
+                      Icons.copy_rounded,
+                      size: 13,
+                      color: Color(0xFF94A3B8),
                     ),
                   ],
+                ],
+              ),
+            ),
+          ),
+          if (footer != null) ...[
+            const Divider(height: 1, thickness: 1, color: Color(0xFFF1F5F9)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: footer!,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ConfidenceDot extends StatelessWidget {
+  final ConsensusConfidence confidence;
+
+  const _ConfidenceDot({required this.confidence});
+
+  @override
+  Widget build(BuildContext context) {
+    final (color, label) = switch (confidence) {
+      ConsensusConfidence.high => (const Color(0xFF16A34A), 'Confidence: high'),
+      ConsensusConfidence.medium => (
+          const Color(0xFFD97706),
+          'Confidence: medium',
+        ),
+      ConsensusConfidence.low => (const Color(0xFFDC2626), 'Confidence: low'),
+    };
+    return Semantics(
+      container: true,
+      label: label,
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class LatencyStatusRow extends StatelessWidget {
+  final bool isVerifying;
+  final LatencyVerification? verification;
+  final VoidCallback? onVerify;
+
+  const LatencyStatusRow({
+    super.key,
+    required this.isVerifying,
+    required this.verification,
+    required this.onVerify,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 28),
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        child: _buildChild(),
+      ),
+    );
+  }
+
+  Widget _buildChild() {
+    if (isVerifying) {
+      return const Align(
+        key: ValueKey('verifying'),
+        alignment: Alignment.centerLeft,
+        child: _VerifyingLatencyPill(),
+      );
+    }
+
+    final v = verification;
+    if (v == null) {
+      return Align(
+        key: const ValueKey('idle'),
+        alignment: Alignment.centerLeft,
+        child: TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xFF166534),
+            visualDensity: VisualDensity.compact,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            textStyle: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          onPressed: onVerify,
+          child: const Text('Verify by latency'),
+        ),
+      );
+    }
+
+    switch (v.outcome) {
+      case LatencyOutcome.verified:
+        final best = v.bestEvidence;
+        final parts = <String>['Verified'];
+        if (best != null) {
+          parts.add(
+            '${best.locationLabel} probe ${best.minRttMs.toStringAsFixed(1)} ms',
+          );
+        }
+        if (v.ruledOutCount > 0) {
+          final noun = v.ruledOutCount == 1 ? 'cluster' : 'clusters';
+          parts.add('${v.ruledOutCount} $noun ruled out');
+        }
+        return Row(
+          key: ValueKey('verified-${v.ruledOutCount}-${best?.minRttMs}'),
+          children: [
+            const Icon(Icons.check, size: 14, color: Color(0xFF16A34A)),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                parts.join(' · '),
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF166534),
                 ),
               ),
-              if (onTap != null) ...[
-                const SizedBox(width: 8),
-                const Icon(
-                  Icons.copy_rounded,
-                  size: 13,
-                  color: Color(0xFF94A3B8),
+            ),
+          ],
+        );
+      case LatencyOutcome.anycast:
+        return const Row(
+          key: ValueKey('anycast'),
+          children: [
+            Icon(Icons.hub_outlined, size: 14, color: Color(0xFF0F766E)),
+            SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                'Anycast · location varies by viewer',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF0F766E),
                 ),
+              ),
+            ),
+          ],
+        );
+      case LatencyOutcome.inconclusive:
+        final text = v.pingBlocked
+            ? 'Latency check inconclusive (ping blocked)'
+            : 'Latency check inconclusive';
+        return Row(
+          key: ValueKey('inconclusive-${v.pingBlocked}'),
+          children: [
+            const Icon(Icons.help_outline, size: 14, color: Color(0xFF64748B)),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                text,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ),
+          ],
+        );
+      case LatencyOutcome.rateLimited:
+      case LatencyOutcome.failed:
+        return Row(
+          key: ValueKey('unavailable-${v.outcome.name}'),
+          children: [
+            const Expanded(
+              child: Text(
+                'Latency check unavailable',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: const Color(0xFF166534),
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              onPressed: onVerify,
+              child: const Text('Retry'),
+            ),
+          ],
+        );
+    }
+  }
+}
+
+class _VerifyingLatencyPill extends StatefulWidget {
+  const _VerifyingLatencyPill();
+
+  @override
+  State<_VerifyingLatencyPill> createState() => _VerifyingLatencyPillState();
+}
+
+class _VerifyingLatencyPillState extends State<_VerifyingLatencyPill>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1350),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final slide = (_controller.value * 3.0) - 1.5;
+        return Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(999),
+            gradient: LinearGradient(
+              begin: Alignment(slide - 1.0, -0.2),
+              end: Alignment(slide + 1.0, 0.2),
+              colors: const [
+                Color(0xFFE2E8F0),
+                Color(0xFFF1F5F9),
+                Color(0xFFE2E8F0),
               ],
-            ],
+              stops: const [0.1, 0.5, 0.9],
+            ),
           ),
+          child: child,
+        );
+      },
+      child: const Text(
+        'Verifying by latency…',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
+          color: Color(0xFF475569),
         ),
       ),
     );
