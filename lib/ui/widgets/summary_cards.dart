@@ -434,6 +434,29 @@ class LatencyStatusRow extends StatelessWidget {
             ),
           ],
         );
+      case LatencyOutcome.likely:
+        final best = v.bestEvidence;
+        final text = best != null
+            ? 'Likely · ${best.locationLabel} probe ${best.minRttMs.toStringAsFixed(1)} ms'
+            : 'Likely';
+        return Row(
+          key: ValueKey('likely-${best?.locationLabel}-${best?.minRttMs}'),
+          children: [
+            const Icon(Icons.speed, size: 14, color: Color(0xFFD97706)),
+            const SizedBox(width: 5),
+            Expanded(
+              child: Text(
+                text,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ),
+          ],
+        );
       case LatencyOutcome.anycast:
         return const Row(
           key: ValueKey('anycast'),

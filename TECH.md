@@ -256,10 +256,10 @@ Motivation and UX: see DESIGN §7. Implementation contract:
    - Make `active` overridable for tests (e.g., `ProviderProfiles.debugOverridePlatformIsWeb`, reset in `tearDown`) so both Web (10) and Android (11) sets are testable from the VM.
 2. **`LocationGroup`** (`geo_models.dart`) gains:
    - `double get totalWeight` — sum of `ProviderProfiles.weightOf(p.providerName)`.
-   - `ClusterVerdict verdict` (`unknown | verified | plausible | ruledOut | anycast`, default `unknown`) and `ProbeEvidence? evidence` (best probe city/country, `minRttMs`, distance km). Keep the class immutable — add `copyWith`.
+   - `ClusterVerdict verdict` (`unknown | verified | likely | plausible | ruledOut | anycast`, default `unknown`) and `ProbeEvidence? evidence` (best probe city/country, `minRttMs`, distance km). Keep the class immutable — add `copyWith`.
 3. **`LocationConsensus.group(...)`**: clustering follows **Location Clustering v2** (text-first + majority pin, above). The final sort is `rank(groups)`:
    1. non-`ruledOut` before `ruledOut`;
-   2. `verified` before others;
+   2. verdict priority: `verified` (`0`) before `likely` (`1`) before others (`2`);
    3. higher `totalWeight`;
    4. higher provider count;
    5. `displayLocation` alphabetical (deterministic).
@@ -267,17 +267,37 @@ Motivation and UX: see DESIGN §7. Implementation contract:
    - `totalWeight` = sum over **non-ruled-out** groups.
    - Single cluster (`groups.length == 1`) → `'<loc> (<n>/<valid> agree)'` (unchanged string for single cluster to keep existing tests stable).
    - Else `share = top.totalWeight / totalWeight`; label = `tie` if `top.totalWeight == second.totalWeight` (compare with `1e-9` epsilon), `weighted majority` if `share > 0.5`, else `weighted plurality` → `'<loc> (<n>/<valid> · <label>)'`.
-5. **Confidence** — new pure function `LocationConsensus.confidence(groups, {required bool verified}) → ConsensusConfidence { high, medium, low }` exactly per DESIGN §7.2 table. "Conflict" = two non-ruled-out groups with anchors `> 500 km` apart (`kConflictDistanceKm = 500`).
+5. **Confidence** — `LocationConsensus.confidence(groups, {required bool verified, bool likely = false}) → ConsensusConfidence { high, medium, low }` per DESIGN §7.2 table:
+   - `verified || groups.any((g) => g.verdict == ClusterVerdict.verified)` → `high`.
+   - `groups.length == 1` → `high`.
+   - `likely || groups.any((g) => g.verdict == ClusterVerdict.likely)` → `medium`.
+   - Otherwise `hasConflict(groups) || share < 0.5` → `low`; `share >= 0.75` → `high`; else `medium`.
+   - "Conflict" = two non-ruled-out groups with anchors `> 500 km` apart (`kConflictDistanceKm = 500`).
 6. The streaming pipeline (`lookupStream`) keeps calling `group` + `summarize` per snapshot, so weighting applies progressively at no extra cost.
 
-### Latency Verification via Globalping (new)
+### Latency Verification v2: 4-Stage Probe Cascade & Two-Tier Thresholds (`LatencyVerifier`, v1.0.11)
 
 **Service**: `lib/services/latency_verifier.dart` → `class LatencyVerifier` with an injectable `http.Client` and `Duration` knobs (for tests).
 
-**API facts (verified 2026-12)**:
+**Globalping OpenAPI v1 facts (verified from `api.globalping.io/v1/spec.yaml`)**:
 - `POST https://api.globalping.io/v1/measurements` → `202` + `{ "id": "…" }`; CORS `Access-Control-Allow-Origin: *` (works on Web and Android, HTTPS).
-- `GET https://api.globalping.io/v1/measurements/{id}` → `status: "in-progress" | "finished"`; `results[].probe.{city,country,latitude,longitude}`, `results[].result.stats.{min,avg,loss}` (ping).
+- `GET https://api.globalping.io/v1/measurements/{id}` → `status: "in-progress" | "finished"`; `results[].probe.{city,country,latitude,longitude}`.
+- `type: "ping"` supports `measurementOptions: { packets, protocol: "ICMP" | "TCP", port }`, returning `results[].result.stats.{min,avg,loss}`.
+- `type: "traceroute"` supports `measurementOptions: { protocol: "ICMP" | "TCP" | "UDP", port }`, returning `results[].result.hops[]` where each hop has `{ resolvedAddress, resolvedHostname, timings: [{ rtt }] }`.
 - Anonymous limit: **250 probes / hour per IP** (`X-RateLimit-Remaining`, `X-RateLimit-Reset` headers, `429` when exceeded). Each probe counts.
+
+**Constants (`LatencyVerifier`)**:
+- `defaultTimeout = Duration(seconds: 15)` (overall budget across all stages)
+- `defaultPollInterval = Duration(milliseconds: 500)`
+- Per-stage caps (always clamped by `overallDeadline = now + timeout`):
+  - `icmpStageBudget = Duration(seconds: 4)`
+  - `tcp443StageBudget = Duration(seconds: 3)`
+  - `tcp80StageBudget = Duration(seconds: 3)`
+  - `tracerouteStageBudget = Duration(seconds: 5)`
+- Tier-1 & Tier-2 thresholds:
+  - `verifiedMaxRttMs = 30.0`, `verifiedMaxDistanceKm = 1000.0`, `anycastDistanceKm = 2000.0`
+  - `rttRadiusSlackKm = 50.0`, `inheritMaxDistanceKm = 500.0`
+  - `likelyMaxRttMs = 100.0`, `likelyMinRatio = 2.0`, `likelyMinMarginMs = 20.0`, `probeCandidateMaxKm = 1000.0`
 
 **Algorithm**:
 1. **Trigger** (orchestrated in `home_page.dart`, *not* inside `lookupStream`, so `lookup()`/streaming semantics stay untouched):
@@ -285,53 +305,85 @@ Motivation and UX: see DESIGN §7. Implementation contract:
    - Otherwise keep the latency status footer hidden (`_verifyingLatency || result.verification != null`), keeping `Retry` only when a conflict auto-verification hits `rateLimited` or `failed`.
    - Skip entirely when the in-memory cache has a result for the same IP `< 30 min` old (`Map<String, LatencyVerification>` keyed by IP).
 2. **Candidate selection**: up to **3** top-ranked groups whose anchors are mutually `> 500 km` apart.
-3. **Measurement** (one POST for all candidates):
-   ```json
-   {
-     "type": "ping",
-     "target": "<ip>",
-     "locations": [
-       { "magic": "<city>, <country>", "limit": 1 },
-       { "magic": "<country>", "limit": 1 }
-     ],
-     "measurementOptions": { "packets": 3 }
-   }
-   ```
-   Two location entries per candidate (city-level first, country-level fallback) ⇒ max **6 probes per verification** (~40 verifications/hour). If the city is empty use only the country entry. On `422` (no matching probes), retry once using country-only entries.
-4. **Polling**: `GET` every `500 ms` until `status == "finished"`, overall budget **`8 s`** (`verifyTimeout`). Probes still pending at the deadline are ignored.
-5. **Per-probe bound**: use `stats.min` (never `avg`). Skip probes with `loss == 100` or null `min`.
-   - `maxDistanceKm = minRtt_ms * 100` (≈ 200 km/ms fiber, round trip halved) **+ 50 km** slack for probe-location imprecision.
-6. **Verdict per candidate group** (distance = Haversine from probe to `group.anchorLatLng`):
-   - `ruledOut` — **any** valid probe's bound is smaller than `distance(probe, anchor) − LocationConsensus.maxGroupSpreadKm`.
-   - `verified` — not ruled out **and** some probe with `minRtt ≤ 10 ms` lies within `1,000 km` of the anchor.
-   - `plausible` — otherwise (consistent but unconfirmed).
-   - Groups that were not candidates (small, < 500 km from a candidate) inherit the verdict of the nearest candidate if within `500 km`, else are tested against all probe bounds the same way.
-7. **Anycast detection**: if ≥ 2 candidate groups `> 2,000 km` apart each have a probe with `minRtt ≤ 10 ms`, mark **all** groups `anycast`, do **not** rule anything out, and report `LatencyOutcome.anycast`.
-8. **ICMP blocked**: if all probes report `loss == 100`, retry once with `"measurementOptions": { "packets": 3, "protocol": "TCP", "port": 443 }`. Still nothing → `LatencyOutcome.inconclusive`.
-9. **Result model**:
+3. **Probe locations**:
+   - **Stage 1 (`ProbeMethod.icmp`)**: up to **2** location entries per candidate (city+country first, country-level fallback) ⇒ max **6** probes. On `422`, retry once with country-only entries.
+   - **Fallback stages (`tcp443`, `tcp80`, `traceroute`)**: **1** location entry per candidate (city+country if city is non-empty, else country) ⇒ max **3** probes to preserve Globalping quota. On `422`, retry once with country-only entries.
+4. **4-Stage Cascade** (`stageDeadline = min(overallDeadline, _now() + stageBudget)`):
+   Stops immediately on `429` (`rateLimited`) or the first stage returning `validProbes.isNotEmpty`. Only advances to fallback stages when `finishedLoss100Count > 0` and `_now().isBefore(overallDeadline)` (so a Stage-1 HTTP error, timeout with zero finished probes, or `422` no-probes skips further stages):
+   1. `ProbeMethod.icmp`: `type: 'ping'`, `measurementOptions: { 'packets': 3 }` (4s cap)
+   2. `ProbeMethod.tcp443`: `type: 'ping'`, `measurementOptions: { 'packets': 2, 'protocol': 'TCP', 'port': 443 }` (3s cap)
+   3. `ProbeMethod.tcp80`: `type: 'ping'`, `measurementOptions: { 'packets': 2, 'protocol': 'TCP', 'port': 80 }` (3s cap)
+   4. `ProbeMethod.traceroute`: `type: 'traceroute'`, `measurementOptions: { 'protocol': 'ICMP' }` (5s cap)
+   - If all executed stages yield zero `validProbes`: `hadPingLoss` → `inconclusive(pingBlocked: true)`; else `anyNoProbes` → `inconclusive(pingBlocked: false)`; else → `LatencyOutcome.failed`.
+5. **Traceroute hop parsing (`_parseTracerouteResults`)**:
+   - Walk `hops[]` with `hopNumber = idx + 1`. For each hop, collect minimum finite `rtt > 0` from `timings[]` (skip hops with no valid RTT).
+   - Compare hop `resolvedAddress` canonically against the target `ip` using `Uri.parseIPv4Address` / `Uri.parseIPv6Address` byte equality (`_sameIp`).
+   - If `_sameIp(addr, targetIp)` matches (at any hop) → accept immediately as a direct measurement (`reachedTarget: true`, `minRttMs: hopMinRtt`, `hopNumber: hopNumber`).
+   - Else if `addr` is a non-empty valid public IP (`IpGeoService.isValidIp(addr) && !IpGeoService.isPrivateOrReservedIp(addr)`) → update `lastPublicHopAddr`, `lastPublicMinRtt`, `lastPublicHopNumber`.
+   - If the target was never reached, accept `(lastPublicHopAddr, lastPublicMinRtt, lastPublicHopNumber)` with `reachedTarget: false` **only when** `lastPublicHopNumber >= 3`; otherwise increment `finishedLoss100Count` (prevents probe-local hop 1–2 stops or private ISP hops from causing false positives).
+6. **Two-Tier Verdict Evaluation**:
+   Split `validProbes` into `directProbes` (`reachedTarget == true`) and `traceOnlyProbes` (`reachedTarget == false`).
+   - **Tier 1 — Hard Physics Proof (runs only when `directProbes.isNotEmpty`)**:
+     - `maxDistanceKm = minRtt_ms * 100 + 50 km`.
+     - **Anycast check first**: if ≥ 2 candidate groups `> 2,000 km` apart each have a probe with `minRtt <= 30 ms` within `1,000 km`, mark **all** groups `ClusterVerdict.anycast`, rule nothing out, and return `LatencyOutcome.anycast`.
+     - **Per-candidate verdict**:
+       - `ruledOut`: any direct probe has `maxDistanceKm < distance(probe, anchor) - LocationConsensus.maxGroupSpreadKm`.
+       - `verified`: not ruled out and some direct probe within `1,000 km` has `minRtt <= 30 ms`.
+       - `plausible`: otherwise.
+     - Non-candidate groups within `500 km` of a candidate inherit that candidate's verdict; others are evaluated via `_evaluateAnchor`.
+     - If any cluster is `verified` or `ruledOutCount > 0` → return `LatencyOutcome.verified` with `probeMethod`.
+   - **Tier 2 — Relative Winner (`_evaluateRelativeLikely`)**:
+     Runs when Tier 1 did not fire (`directProbes.isEmpty`) or left every cluster `plausible`. Uses `directProbes.isNotEmpty ? directProbes : traceOnlyProbes`.
+     - Map each candidate `cIdx` to its lowest-RTT probe within `probeCandidateMaxKm` (`1,000 km`). Require `>= 2` measured candidates.
+     - Sort measured candidates by `minRttMs` ascending (`best`, `second`).
+     - Must satisfy all three clearance gates:
+       1. `best.minRttMs < likelyMaxRttMs` (`100.0 ms`);
+       2. `second.minRttMs >= best.minRttMs * likelyMinRatio` (`2.0×`);
+       3. `second.minRttMs - best.minRttMs >= likelyMinMarginMs` (`20.0 ms`).
+     - **Incomplete traceroute safeguard** (when `directProbes.isEmpty`, i.e., `traceOnlyProbes` only): additionally require either (a) `>= 2` measured candidates' final public hops share the same border subnet (`_sameBorderSubnet`: identical IP, identical IPv4 `/24`, or identical IPv6 `/48`), **OR** (b) `best.hopNumber >= 4`. Never mark any cluster `verified`, `ruledOut`, or `anycast` from incomplete traceroute data.
+     - If qualified: `verdicts[bestIdx] = ClusterVerdict.likely` (all others `plausible`, non-candidates within `500 km` of `bestIdx` inherit `likely`), and return `LatencyOutcome.likely` with `bestEvidence` and `probeMethod`.
+     - Otherwise → return `LatencyOutcome.inconclusive` (`pingBlocked: false`).
+7. **Result model (`lib/models/geo_models.dart`)**:
    ```dart
-   enum LatencyOutcome { verified, inconclusive, anycast, rateLimited, failed }
+   enum ClusterVerdict { unknown, verified, likely, plausible, ruledOut, anycast }
+   enum LatencyOutcome { verified, likely, inconclusive, anycast, rateLimited, failed }
+   enum ProbeMethod { icmp, tcp443, tcp80, traceroute }
+
    class LatencyVerification {
      final String ip;
      final LatencyOutcome outcome;
-     final Map<int, ClusterVerdict> verdictsByGroupIndex; // index into the input groups list
-     final ProbeEvidence? bestEvidence;                   // lowest-RTT probe, for the status row
+     final Map<int, ClusterVerdict> verdictsByGroupIndex;
+     final Map<int, ProbeEvidence> evidenceByGroupIndex;
+     final ProbeEvidence? bestEvidence;
      final int ruledOutCount;
      final DateTime measuredAt;
+     final bool pingBlocked;
+     final DateTime? rateLimitResetAt;
+     final ProbeMethod? probeMethod;
    }
    ```
-   `LookupResult` gains `LatencyVerification? verification` plus `copyWith`. `home_page.dart` applies verdicts via `LocationGroup.copyWith`, re-runs `LocationConsensus.rank` + `summarize`, and `setState`s the new result. Keep `ClusterMapCard` keys stable across re-ranking: add an `int originIndex` to `LocationGroup` (its index in the settled, pre-verification list) and key cards as `cluster:${lookupSeq}:${group.originIndex}` so verification re-ordering moves existing map widgets instead of remounting them (during streaming `originIndex` equals the current list index, preserving today's behavior).
-10. **Errors**: `429` → `rateLimited` (show Retry after `X-RateLimit-Reset`); network/timeout/5xx → `failed`. Messages pass through `IpGeoService.formatError` (no URIs).
-11. **Cancellation**: a new lookup, refresh, or dispose cancels the in-flight verification (`_verifySeq` guard + closing its `http.Client`), mirroring `_cancelActiveLookup()`.
-12. **Injection for tests**: `IpGeolocationApp`/`HomePage` accept an optional `LatencyVerifyFn` typedef (`Future<LatencyVerification> Function(String ip, List<LocationGroup> groups)`).
+   `home_page.dart` applies verdicts via `LocationGroup.copyWith` (falling back to `verification.bestEvidence` when `verdict == ClusterVerdict.verified || verdict == ClusterVerdict.likely`), re-runs `LocationConsensus.rank` + `summarize`, passes `likely: isLikely` into `LocationConsensus.confidence`, and `setState`s the new result. Keep `ClusterMapCard` keys stable via `group.originIndex`.
+8. **Errors & Cancellation**: unchanged (`429` → `rateLimited` with Retry; network/timeout/5xx → `failed`; `_verifySeq` + closing `http.Client`; optional `LatencyVerifyFn` injection).
 
 ### Required Tests (`test/ip_geo_test.dart`)
 - `ProviderProfiles`: Web set has 10 entries without `ip-api.com`; Android set has 11; `weightOf` for each high-trust name is `3.0`, unknown name `1.0`.
 - Weighted ranking: 4 high-trust Tokyo vs 5 standard Utah → Tokyo first, summary `'… (4/9 · weighted majority)'`; equal weights → `tie`; single cluster string unchanged.
 - `ip-api.com` parser: success payload, `status: fail` payload, `429`.
-- `LatencyVerifier` with `MockClient`: (a) Tokyo `7.7 ms` / Utah `158 ms` → Utah `ruledOut`, Tokyo `verified`, `ruledOutCount == 1`; (b) all `loss: 100` twice → `inconclusive` and the TCP retry body was sent; (c) two far-apart `< 10 ms` probes → `anycast`, nothing ruled out; (d) `429` → `rateLimited`; (e) polling exceeds budget → uses finished probes only / `failed` if none; (f) `422` triggers country-only retry.
-- Confidence: verified → high; unresolved conflict → low.
+- `LatencyVerifier` with `MockClient`: (a) Tokyo `7.7 ms` / Utah `158 ms` → Utah `ruledOut`, Tokyo `verified`, `ruledOutCount == 1`; (b) all `loss: 100` across the 4-stage cascade (`ICMP` → `TCP 443` → `TCP 80` → `traceroute`) → `inconclusive(pingBlocked: true)`; (c) two far-apart `<= 30 ms` probes → `anycast`, nothing ruled out; (d) `429` → `rateLimited`; (e) polling exceeds budget → uses finished probes only / `failed` if none; (f) `422` triggers country-only retry.
+- Confidence: verified → high; likely → medium; unresolved conflict → low.
 - Widget: auto-verification shows `Verifying by latency…` then `Verified · Tokyo probe 7.7 ms · 1 cluster ruled out`; ruled-out card shows `Ruled out` badge and sorts last; high-trust provider row shows the verified glyph; no `CircularProgressIndicator` anywhere.
+
+### Required Tests: Latency Verification v2 (`test/ip_geo_test.dart`, new `group('Latency Verification v2 …')`)
+1. **Relaxed Tier 1 (`30 ms`)**: `22.4 ms` within `1,000 km` → `verified` and far cluster `ruledOut`; Anycast at `24 ms` / `27 ms` (`> 2,000 km` apart) → `anycast`.
+2. **Cascade stop at Stage 2 (`TCP 443`)**: ICMP 100% loss → TCP `443` (2 packets, 1 probe/candidate) succeeds → Stages 3 & 4 not called, `probeMethod == ProbeMethod.tcp443`.
+3. **Cascade stop at Stage 3 (`TCP 80`)**: ICMP + TCP `443` 100% loss → TCP `80` (2 packets, 1 probe/candidate) succeeds → `traceroute` not called, `probeMethod == ProbeMethod.tcp80`.
+4. **Cascade Stage 4 (`traceroute` direct reach)**: ICMP + TCP `443` + TCP `80` blocked → `traceroute` reaches target IP → full Tier 1 (`verified` + `ruledOut`), `probeMethod == ProbeMethod.traceroute`.
+5. **Cascade Stage 4 (`traceroute` incomplete border convergence)**: target never answers, probes converge on same `/24` border router (`hop >= 3`) with `19 ms` vs `162 ms` → Tier 2 `LatencyOutcome.likely`, never hard `verified` or `ruledOut`, `ruledOutCount == 0`.
+6. **Incomplete `traceroute` early-drop safety**: probe stops at `hop 2` or a private IP (`10.x`) at `1.5 ms` → ignored (`inconclusive` / `pingBlocked`), never falsely verifies wrong city.
+7. **Tier 2 `Likely` with direct pings**: Dallas cluster probed at `38.0 ms` (within `1,000 km` of Dallas) vs New York cluster probed at `88.0 ms` (within `1,000 km` of NY, where bounds reach both clusters so neither is ruled out and `38 > 30`) → `LatencyOutcome.likely`, Dallas `ClusterVerdict.likely`, NY `plausible`, `ruledOutCount == 0`.
+8. **Tier 2 rejection cases**: (a) both `>= 100 ms` (`140 ms` vs `290 ms`) → `inconclusive`; (b) ratio `< 2×` or margin `< 20 ms` (`32 ms` vs `45 ms`) → `inconclusive`; (c) only 1 candidate has a local probe (`<= 1,000 km`) → `inconclusive`.
+9. **`LocationConsensus.rank` & `confidence` with `ClusterVerdict.likely`**: `likely` sorts before `plausible`/`unknown` (even with lower trust weight) and after `verified`; `confidence` returns `ConsensusConfidence.medium`.
+10. **Widget (`Likely` state)**: conflict auto-verification resolving as `LatencyOutcome.likely` shows `'Likely · Dallas probe 38.0 ms'`, amber card badge `'Likely · 38.0 ms'`, `'Confidence: medium'` semantics label, promotes Dallas card first, and keeps both cards' maps expanded at full opacity.
 
 ### Required Tests: Clustering v2 (`test/ip_geo_test.dart`, new `group('Clustering v2 …')`)
 Existing grouping tests must stay green **unchanged** (Mountain View ISO/alias merge, `東京`, Springfield split, tie/majority/plurality, Fiji antimeridian, weighted Tokyo vs Utah). New cases:
@@ -349,7 +401,7 @@ Existing grouping tests must stay green **unchanged** (Mountain View ISO/alias m
 9. **Widget**: render the Phoenix case. Expect exactly **one** `ClusterMapCard`, 7 provider rows with **no** coordinate-outlier hint text, and 4 `Marker` widgets (not 7) in the inline `MarkerLayer`.
 10. **Latency integration**: `LatencyVerifier` receives the merged Phoenix group (`MockClient` with a Phoenix probe at `8.9 ms`) → `verified`, nothing ruled out.
 
-Acceptance: `flutter analyze` → 0 issues; `flutter test` → all green; bump `pubspec.yaml` to `1.0.9+10` when releasing.
+Acceptance: `flutter analyze` → 0 issues; `flutter test` → all green; bump `pubspec.yaml` to `1.0.11+12` when releasing.
 
 ---
 

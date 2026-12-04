@@ -305,7 +305,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           final verdict = verification.verdictsByGroupIndex[i] ??
               (hasAnyVerdict ? ClusterVerdict.plausible : g.verdict);
           final evidence = verification.evidenceByGroupIndex[i] ??
-              (verdict == ClusterVerdict.verified
+              ((verdict == ClusterVerdict.verified ||
+                      verdict == ClusterVerdict.likely)
                   ? verification.bestEvidence
                   : g.evidence);
           return g.copyWith(
@@ -696,10 +697,13 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     final hasGroups = result.locationGroups.isNotEmpty;
     final isVerified = result.verification?.outcome == LatencyOutcome.verified ||
         result.locationGroups.any((g) => g.verdict == ClusterVerdict.verified);
+    final isLikely = result.verification?.outcome == LatencyOutcome.likely ||
+        result.locationGroups.any((g) => g.verdict == ClusterVerdict.likely);
     final confidence = hasGroups
         ? LocationConsensus.confidence(
             result.locationGroups,
             verified: isVerified,
+            likely: isLikely,
           )
         : null;
     final canShowLatencyRow = result.isComplete &&

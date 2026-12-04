@@ -17,11 +17,20 @@ const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
   systemNavigationBarIconBrightness: Brightness.dark,
 );
 
-enum ClusterVerdict { unknown, verified, plausible, ruledOut, anycast }
+enum ClusterVerdict { unknown, verified, likely, plausible, ruledOut, anycast }
 
 enum ConsensusConfidence { high, medium, low }
 
-enum LatencyOutcome { verified, inconclusive, anycast, rateLimited, failed }
+enum LatencyOutcome {
+  verified,
+  likely,
+  inconclusive,
+  anycast,
+  rateLimited,
+  failed,
+}
+
+enum ProbeMethod { icmp, tcp443, tcp80, traceroute }
 
 class ProbeEvidence {
   final String city;
@@ -55,6 +64,7 @@ class LatencyVerification {
   final DateTime measuredAt;
   final bool pingBlocked;
   final DateTime? rateLimitResetAt;
+  final ProbeMethod? probeMethod;
 
   const LatencyVerification({
     required this.ip,
@@ -66,6 +76,7 @@ class LatencyVerification {
     required this.measuredAt,
     this.pingBlocked = false,
     this.rateLimitResetAt,
+    this.probeMethod,
   });
 }
 

@@ -290,6 +290,37 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
             ],
           ),
         );
+      case ClusterVerdict.likely:
+        final label = group.evidence != null
+            ? 'Likely · ${group.evidence!.minRttMs.toStringAsFixed(1)} ms'
+            : 'Likely';
+        return Container(
+          height: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFEF3C7),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.speed,
+                size: 12,
+                color: Color(0xFF92400E),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF92400E),
+                ),
+              ),
+            ],
+          ),
+        );
       case ClusterVerdict.ruledOut:
         return Tooltip(
           message: _ruledOutTooltip(group.evidence),

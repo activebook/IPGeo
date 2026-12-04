@@ -143,13 +143,13 @@ Leased and re-homed IP blocks (e.g., `108.165.201.139`: ARIN-registered US block
 - **Confidence dot** (`8px` circle, left of the headline text):
   | Level | Color | Condition |
   | :--- | :--- | :--- |
-  | High | `#16A34A` | Latency-verified, **or** single cluster, **or** weighted share `≥ 0.75` |
-  | Medium | `#D97706` | Weighted share `≥ 0.5` and no unresolved conflict |
-  | Low | `#DC2626` | Unresolved conflict (top clusters `> 500 km` apart, not verified) or weighted share `< 0.5` |
+  | High | `#16A34A` | Latency-verified (`ClusterVerdict.verified`), **or** single cluster, **or** weighted share `≥ 0.75` with no unresolved conflict |
+  | Medium | `#D97706` | Latency-`likely` (Tier-2 relative winner resolves a conflict without hard physics proof), **or** weighted share `≥ 0.5` with no unresolved conflict |
+  | Low | `#DC2626` | Unresolved conflict (top clusters `> 500 km` apart, neither `verified` nor `likely`) or weighted share `< 0.5` |
   Semantics label: `Confidence: high|medium|low`.
 
 ### 7.3 Latency Verification States
-Verification only runs **after Stage 3 (settled)**, so it never delays first paint. It appears as a single compact status row (`28px`, `12px` text) at the bottom of the **Geo Consensus card**:
+Verification only runs **after Stage 3 (settled)**, so it never delays first paint. Behind the scenes it runs a quiet 4-stage probe cascade (`ICMP ping → TCP 443 → TCP 80 → traceroute`) stopping as soon as usable replies arrive (no protocol names are shown in user-facing UI text). It appears as a single compact status row (`28px`, `12px` text) at the bottom of the **Geo Consensus card**:
 
 | State | Row content | Visual |
 | :--- | :--- | :--- |
@@ -157,8 +157,9 @@ Verification only runs **after Stage 3 (settled)**, so it never delays first pai
 | Verifying | `Verifying by latency…` | Shimmer pill (reuse skeleton shimmer gradient), no spinner |
 | Verified | `✓ Verified · Tokyo probe 7.7 ms` | `#16A34A` check icon + text `#166534` |
 | Conflict resolved | `✓ Verified · Tokyo probe 7.7 ms · 1 cluster ruled out` | same as Verified |
+| Likely (relative winner) | `Likely · Dallas probe 38.0 ms` | `Icons.speed` (`14px`, `#D97706`) + text `#92400E` (`12px`, `FontWeight.w500`) |
 | Anycast | `Anycast · location varies by viewer` | `Icons.hub_outlined`, `#0F766E` |
-| Unverifiable | `Latency check inconclusive (ping blocked)` | `Icons.help_outline`, `#64748B` |
+| Unverifiable | `Latency check inconclusive (ping blocked)` / `Latency check inconclusive` | `Icons.help_outline`, `#64748B` |
 | Rate limited / offline | `Latency check unavailable` + `Retry` text button | `#64748B` |
 
 - **Auto-trigger only** when the settled result has a **geographic conflict**: at least two clusters whose anchors are `> 500 km` apart. When clusters agree or lie within `500 km`, no latency verification is needed or shown.
@@ -167,6 +168,7 @@ Verification only runs **after Stage 3 (settled)**, so it never delays first pai
 ### 7.4 Cluster Card Badges
 Each `ClusterMapCard` header gains an optional trailing badge (`20px` height, `11px` text, `999px` radius):
 - **Verified** — `#DCFCE7` fill, `#166534` text, `Icons.check_circle` `12px`: `Verified · 7.7 ms`.
+- **Likely** — `#FEF3C7` fill, `#92400E` text, `Icons.speed` `12px`: `Likely · 38.0 ms` (or `Likely` if no evidence). Sorts after `Verified` and before `Plausible`/`Unknown`, with full opacity and expanded map (never collapsed/dimmed like `Ruled out`).
 - **Ruled out** — `#F1F5F9` fill, `#64748B` text, `Icons.block` `12px`: `Ruled out`. The whole card renders at `0.55` opacity, its map stays collapsed by default (tap to expand), and it sorts below all non-ruled-out clusters regardless of weight. Tooltip explains: `Tokyo probe answered in 7.7 ms — this location is > 8,000 km away, physically impossible.`
 - **Plausible** (consistent but not confirmed) — no badge (avoid noise).
 
@@ -221,3 +223,39 @@ Every provider answer is compared along the 3-level hierarchy `Country → Regio
 2. Unweighted pin vote: `33.4484, -112.0740` (4 providers) beats `37.7510, -97.8220` (3 providers). The pin lands in downtown Phoenix.
 3. The map frames and plots the 4 Phoenix pins cleanly; all 7 providers remain listed in the card with their normal rows and trust glyphs.
 4. Headline: `Phoenix, Arizona, United States (7/7 agree)`, confidence **High**. No false conflict card, no spurious `Ruled out` badge, and no unnecessary latency footer.
+
+---
+
+## 9. Latency Verification v2: 4-Stage Probe Cascade & Two-Tier Thresholds (v1.0.11)
+
+> Evolves §7.3–§7.4 (`LatencyVerifier`). Algorithm contract: TECH §4 "Latency Verification v2".
+
+### Problem
+1. **Stealth firewalls block ICMP and TCP 443.** When a target host drops ICMP echoes and refuses or filters port `443`, probes report 100% loss and display `Latency check inconclusive (ping blocked)`, even when upstream datacenter routers and HTTP port `80` respond normally.
+2. **Rigid `≤ 10 ms` threshold misses real-world hits.** Residential probes, regional probing (e.g., probing Phoenix from Los Angeles), and slight peering detours routinely measure `15–35 ms`. Meanwhile, intermediate conflicts (such as Dallas vs New York returning `38 ms` vs `88 ms`) fail hard physics exclusion yet show an unmistakable `2×` regional RTT winner.
+
+### 9.1 Quiet 4-Stage Probe Cascade
+All probing executes remotely through Globalping's HTTPS API, so it works identically on Web and Android without native sockets or `nc` binaries. Verification runs quietly behind the scenes, stopping at the **first stage** that returns usable RTT measurements:
+
+1. **Stage 1 (`ICMP ping`, 3 packets)** — fastest and most accurate baseline.
+2. **Stage 2 (`TCP ping` on port `443`, 2 packets)** — bypasses ICMP blocks when HTTPS is reachable.
+3. **Stage 3 (`TCP ping` on port `80`, 2 packets)** — bypasses strict port-443/ICMP filtering on web servers.
+4. **Stage 4 (`traceroute` via ICMP, last resort)** — measures hop-by-hop RTT even when the final host drops every inbound probe.
+
+Fallback stages use **1 probe per conflicting cluster** (max 3 probes) to stay fast within a `15 s` total budget and conserve Globalping's anonymous `250 probes/hr` allowance. Protocol names (`TCP 443`, `TCP 80`, `traceroute`) are never exposed in user-facing UI strings.
+
+### 9.2 Two-Tier Verdict Model
+- **Tier 1 — Hard Physics Proof (`Verified` / `Ruled out` / `Anycast`)**
+  - `Verified` and `Anycast` threshold is relaxed from `10 ms` to **`≤ 30 ms`** within `1,000 km`, accurately confirming regional and residential probes.
+  - Physical speed-of-light exclusion (`minRtt × 100 + 50 km < distance − 100 km`) continues to mark impossible clusters **`Ruled out`**.
+  - Runs only on direct measurements (ICMP, TCP 443, TCP 80, or a `traceroute` that reached the target IP).
+- **Tier 2 — Relative Regional Winner (`Likely`)**
+  - Fires when Tier 1 neither verified nor ruled out any cluster and `≥ 2` conflicting candidates were probed locally (`≤ 1,000 km`).
+  - Promotes the lowest-RTT candidate as **`Likely`** (soft amber badge & Medium confidence dot) only when **all three** guards hold:
+    1. Best RTT is **`< 100 ms`** (keeps the check strictly regional — never declares a trans-oceanic `200 ms` probe "likely");
+    2. Runner-up is at least **`2×` slower** (`runnerUp ≥ 2 × best`);
+    3. Absolute gap is at least **`20 ms`** (`runnerUp − best ≥ 20 ms`, preventing ISP jitter from picking false winners).
+  - If these gates fail, the verdict stays `Latency check inconclusive` rather than guessing.
+- **Incomplete `traceroute` Safeguard**
+  - When a `traceroute` never reaches the target IP and only intermediate routers reply, private/local hops are ignored (`hop ≥ 3`, public IP required) and probes must either reach **`hop ≥ 4`** or converge on the **same `/24` (IPv4) or `/48` (IPv6) border router subnet** across candidates.
+  - Incomplete traceroutes are restricted strictly to **Tier 2 (`Likely`)** and can **never** hard-verify or rule out a cluster.

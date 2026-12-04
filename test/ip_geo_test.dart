@@ -1741,7 +1741,7 @@ void main() {
       expect(res.bestEvidence?.minRttMs, 7.7);
     });
 
-    test('(b) retries with TCP port 443 when all ICMP probes report 100% loss and returns inconclusive if TCP also drops', () async {
+    test('(b) cascades through ICMP, TCP 443, TCP 80, and traceroute on 100% loss and returns inconclusive(pingBlocked: true)', () async {
       final postBodies = <Map<String, dynamic>>[];
       var seq = 0;
 
@@ -1751,6 +1751,7 @@ void main() {
           seq++;
           return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
         }
+        final isTrace = req.url.path.endsWith('m-4');
         return http.Response(
           jsonEncode({
             'id': 'm-$seq',
@@ -1763,10 +1764,12 @@ void main() {
                   'latitude': 35.68,
                   'longitude': 139.76,
                 },
-                'result': {
-                  'status': 'finished',
-                  'stats': {'min': null, 'avg': null, 'loss': 100},
-                },
+                'result': isTrace
+                    ? {'status': 'finished', 'hops': <dynamic>[]}
+                    : {
+                        'status': 'finished',
+                        'stats': {'min': null, 'avg': null, 'loss': 100},
+                      },
               },
             ],
           }),
@@ -1779,13 +1782,33 @@ void main() {
         pollInterval: const Duration(milliseconds: 5),
       ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
 
-      expect(postBodies.length, 2);
+      expect(postBodies.length, 4);
+
+      expect(postBodies[0]['type'], 'ping');
+      expect(postBodies[0]['measurementOptions']['packets'], 3);
       expect(postBodies[0]['measurementOptions']['protocol'], isNull);
+      expect((postBodies[0]['locations'] as List).length, 4);
+
+      expect(postBodies[1]['type'], 'ping');
+      expect(postBodies[1]['measurementOptions']['packets'], 2);
       expect(postBodies[1]['measurementOptions']['protocol'], 'TCP');
       expect(postBodies[1]['measurementOptions']['port'], 443);
+      expect((postBodies[1]['locations'] as List).length, 2);
+
+      expect(postBodies[2]['type'], 'ping');
+      expect(postBodies[2]['measurementOptions']['packets'], 2);
+      expect(postBodies[2]['measurementOptions']['protocol'], 'TCP');
+      expect(postBodies[2]['measurementOptions']['port'], 80);
+      expect((postBodies[2]['locations'] as List).length, 2);
+
+      expect(postBodies[3]['type'], 'traceroute');
+      expect(postBodies[3]['measurementOptions']['protocol'], 'ICMP');
+      expect((postBodies[3]['locations'] as List).length, 2);
+
       expect(res.outcome, LatencyOutcome.inconclusive);
       expect(res.pingBlocked, isTrue);
       expect(res.ruledOutCount, 0);
+      expect(res.probeMethod, isNull);
     });
 
     test('(c) detects anycast when far-apart clusters both reply under 10 ms without ruling either out', () async {
@@ -3208,4 +3231,1225 @@ void main() {
       expect(res.bestEvidence?.minRttMs, 8.9);
     });
   });
+
+  group('Latency Verification v2: 4-stage cascade & two-tier thresholds', () {
+    final tokyoGroup = LocationGroup(
+      city: 'Tokyo',
+      region: 'Tokyo',
+      country: 'Japan',
+      displayLocation: 'Tokyo, Tokyo, Japan',
+      providers: [
+        _estimate(
+          providerName: 'GeoJS',
+          ip: '108.165.201.139',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6762,
+          longitude: 139.6503,
+        ),
+      ],
+    );
+    final utahGroup = LocationGroup(
+      city: 'Orem',
+      region: 'Utah',
+      country: 'United States',
+      displayLocation: 'Orem, Utah, United States',
+      providers: [
+        _estimate(
+          providerName: 'IPinfo.io',
+          ip: '108.165.201.139',
+          city: 'Orem',
+          region: 'Utah',
+          country: 'United States',
+          latitude: 40.2972,
+          longitude: -111.6705,
+        ),
+      ],
+    );
+    final frankfurtGroup = LocationGroup(
+      city: 'Frankfurt',
+      region: 'Hesse',
+      country: 'Germany',
+      displayLocation: 'Frankfurt, Hesse, Germany',
+      providers: [
+        _estimate(
+          providerName: 'IP.SB',
+          ip: '1.1.1.1',
+          city: 'Frankfurt',
+          region: 'Hesse',
+          country: 'Germany',
+          latitude: 50.1109,
+          longitude: 8.6821,
+        ),
+      ],
+    );
+    final dallasGroup = LocationGroup(
+      city: 'Dallas',
+      region: 'Texas',
+      country: 'United States',
+      displayLocation: 'Dallas, Texas, United States',
+      providers: [
+        _estimate(
+          providerName: 'GeoJS',
+          ip: '198.51.100.50',
+          city: 'Dallas',
+          region: 'Texas',
+          country: 'United States',
+          latitude: 32.7767,
+          longitude: -96.7970,
+        ),
+      ],
+    );
+    final nyGroup = LocationGroup(
+      city: 'New York',
+      region: 'New York',
+      country: 'United States',
+      displayLocation: 'New York, New York, United States',
+      providers: [
+        _estimate(
+          providerName: 'ipwho.is',
+          ip: '198.51.100.50',
+          city: 'New York',
+          region: 'New York',
+          country: 'United States',
+          latitude: 40.7128,
+          longitude: -74.0060,
+        ),
+      ],
+    );
+    final austinGroup = LocationGroup(
+      city: 'Austin',
+      region: 'Texas',
+      country: 'United States',
+      displayLocation: 'Austin, Texas, United States',
+      providers: [
+        _estimate(
+          providerName: 'ipapi.co',
+          ip: '198.51.100.50',
+          city: 'Austin',
+          region: 'Texas',
+          country: 'United States',
+          latitude: 30.2672,
+          longitude: -97.7431,
+        ),
+      ],
+    );
+
+    Map<String, dynamic> pingProbe(
+      String city,
+      String country,
+      double lat,
+      double lng, {
+      double? minRtt,
+      int loss = 0,
+    }) {
+      return {
+        'probe': {
+          'city': city,
+          'country': country,
+          'latitude': lat,
+          'longitude': lng,
+        },
+        'result': {
+          'status': 'finished',
+          'stats': {'min': minRtt, 'avg': minRtt, 'loss': loss},
+        },
+      };
+    }
+
+    Map<String, dynamic> traceProbe(
+      String city,
+      String country,
+      double lat,
+      double lng,
+      List<Map<String, dynamic>> hops,
+    ) {
+      return {
+        'probe': {
+          'city': city,
+          'country': country,
+          'latitude': lat,
+          'longitude': lng,
+        },
+        'result': {
+          'status': 'finished',
+          'hops': hops,
+        },
+      };
+    }
+
+    test('1. Relaxed Tier 1 (30 ms) verifies 22.4 ms & detects anycast at 24/27 ms', () async {
+      final verifiedClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-t1-v'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-t1-v',
+            'status': 'finished',
+            'results': [
+              pingProbe('Tokyo', 'JP', 35.68, 139.76, minRtt: 22.4),
+              pingProbe('Ogden', 'US', 41.22, -111.97, minRtt: 158.0),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final verifiedRes = await LatencyVerifier(
+        client: verifiedClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(verifiedRes.outcome, LatencyOutcome.verified);
+      expect(verifiedRes.probeMethod, ProbeMethod.icmp);
+      expect(verifiedRes.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(verifiedRes.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+      expect(verifiedRes.ruledOutCount, 1);
+      expect(verifiedRes.bestEvidence?.minRttMs, 22.4);
+
+      final anycastClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-t1-a'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-t1-a',
+            'status': 'finished',
+            'results': [
+              pingProbe('Tokyo', 'JP', 35.68, 139.76, minRtt: 24.0),
+              pingProbe('Frankfurt', 'DE', 50.11, 8.68, minRtt: 27.0),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final anycastRes = await LatencyVerifier(
+        client: anycastClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('1.1.1.1', [tokyoGroup, frankfurtGroup]);
+
+      expect(anycastRes.outcome, LatencyOutcome.anycast);
+      expect(anycastRes.probeMethod, ProbeMethod.icmp);
+      expect(anycastRes.verdictsByGroupIndex[0], ClusterVerdict.anycast);
+      expect(anycastRes.verdictsByGroupIndex[1], ClusterVerdict.anycast);
+      expect(anycastRes.ruledOutCount, 0);
+    });
+
+    test('2. Cascade stops at Stage 2 (TCP 443) without calling TCP 80 or traceroute', () async {
+      final postBodies = <Map<String, dynamic>>[];
+      var seq = 0;
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          postBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        if (req.url.path.endsWith('m-1')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'm-1',
+              'status': 'finished',
+              'results': [
+                pingProbe('Tokyo', 'JP', 35.68, 139.76, loss: 100),
+                pingProbe('Ogden', 'US', 41.22, -111.97, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-2',
+            'status': 'finished',
+            'results': [
+              pingProbe('Tokyo', 'JP', 35.68, 139.76, minRtt: 18.5),
+              pingProbe('Ogden', 'US', 41.22, -111.97, minRtt: 158.0),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(postBodies.length, 2);
+      expect(postBodies[1]['type'], 'ping');
+      expect(postBodies[1]['measurementOptions'], {
+        'packets': 2,
+        'protocol': 'TCP',
+        'port': 443,
+      });
+      expect(
+        (postBodies[1]['locations'] as List).map((e) => (e as Map)['magic']),
+        ['Tokyo, Japan', 'Orem, United States'],
+      );
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.probeMethod, ProbeMethod.tcp443);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+      expect(res.ruledOutCount, 1);
+
+      // Fallback Stage 2 also retries once with country-only locations on HTTP 422
+      final retryPayloads = <List<dynamic>>[];
+      var retrySeq = 0;
+      final retryClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          final body = jsonDecode(req.body) as Map<String, dynamic>;
+          final locs = body['locations'] as List<dynamic>;
+          retryPayloads.add(locs);
+          retrySeq++;
+          if (retrySeq == 2) {
+            return http.Response('{"error":{"type":"no_probes_found"}}', 422);
+          }
+          return http.Response(jsonEncode({'id': 'r-$retrySeq'}), 202);
+        }
+        if (req.url.path.endsWith('r-1')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'r-1',
+              'status': 'finished',
+              'results': [
+                pingProbe('Tokyo', 'JP', 35.68, 139.76, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'r-3',
+            'status': 'finished',
+            'results': [
+              pingProbe('Tokyo', 'JP', 35.68, 139.76, minRtt: 18.5),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final retryRes = await LatencyVerifier(
+        client: retryClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(retryPayloads.length, 3);
+      expect(
+        retryPayloads[1].map((e) => (e as Map)['magic']),
+        ['Tokyo, Japan', 'Orem, United States'],
+      );
+      expect(
+        retryPayloads[2].map((e) => (e as Map)['magic']),
+        ['Japan', 'United States'],
+      );
+      expect(retryRes.outcome, LatencyOutcome.verified);
+      expect(retryRes.probeMethod, ProbeMethod.tcp443);
+    });
+
+    test('3. Cascade stops at Stage 3 (TCP 80) without calling traceroute', () async {
+      final postBodies = <Map<String, dynamic>>[];
+      var seq = 0;
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          postBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        if (req.url.path.endsWith('m-1') || req.url.path.endsWith('m-2')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'm-$seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Tokyo', 'JP', 35.68, 139.76, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-3',
+            'status': 'finished',
+            'results': [
+              pingProbe('Tokyo', 'JP', 35.68, 139.76, minRtt: 19.2),
+              pingProbe('Ogden', 'US', 41.22, -111.97, minRtt: 158.0),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(postBodies.length, 3);
+      expect(postBodies[2]['type'], 'ping');
+      expect(postBodies[2]['measurementOptions'], {
+        'packets': 2,
+        'protocol': 'TCP',
+        'port': 80,
+      });
+      expect((postBodies[2]['locations'] as List).length, 2);
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.probeMethod, ProbeMethod.tcp80);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+      expect(res.ruledOutCount, 1);
+    });
+
+    test('4. Cascade Stage 4 (traceroute direct reach) runs full Tier 1 verification', () async {
+      final postBodies = <Map<String, dynamic>>[];
+      var seq = 0;
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          postBodies.add(jsonDecode(req.body) as Map<String, dynamic>);
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        if (!req.url.path.endsWith('m-4')) {
+          return http.Response(
+            jsonEncode({
+              'id': 'm-$seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Tokyo', 'JP', 35.68, 139.76, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-4',
+            'status': 'finished',
+            'results': [
+              traceProbe('Tokyo', 'JP', 35.68, 139.76, [
+                {
+                  'resolvedAddress': '10.0.0.1',
+                  'timings': [
+                    {'rtt': 0.8},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.1',
+                  'timings': [
+                    {'rtt': 3.2},
+                  ],
+                },
+                {
+                  'resolvedAddress': '203.0.113.5',
+                  'timings': [
+                    {'rtt': 9.1},
+                  ],
+                },
+                {
+                  'resolvedAddress': '108.165.201.139',
+                  'timings': [
+                    {'rtt': 16.0},
+                    {'rtt': 14.5},
+                  ],
+                },
+              ]),
+              traceProbe('Ogden', 'US', 41.22, -111.97, [
+                {
+                  'resolvedAddress': '198.51.100.2',
+                  'timings': [
+                    {'rtt': 20.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.3',
+                  'timings': [
+                    {'rtt': 60.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '108.165.201.139',
+                  'timings': [
+                    {'rtt': 152.0},
+                  ],
+                },
+              ]),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('108.165.201.139', [tokyoGroup, utahGroup]);
+
+      expect(postBodies.length, 4);
+      expect(postBodies[3]['type'], 'traceroute');
+      expect(postBodies[3]['measurementOptions'], {'protocol': 'ICMP'});
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.probeMethod, ProbeMethod.traceroute);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+      expect(res.ruledOutCount, 1);
+      expect(res.bestEvidence?.city, 'Tokyo');
+      expect(res.bestEvidence?.minRttMs, 14.5);
+
+      // Canonical IPv6 comparison via byte equality in traceroute
+      var v6Seq = 0;
+      final v6CascadeClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          v6Seq++;
+          return http.Response(jsonEncode({'id': 'v6-$v6Seq'}), 202);
+        }
+        if (v6Seq < 4) {
+          return http.Response(
+            jsonEncode({
+              'id': 'v6-$v6Seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Tokyo', 'JP', 35.68, 139.76, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'v6-4',
+            'status': 'finished',
+            'results': [
+              traceProbe('Tokyo', 'JP', 35.68, 139.76, [
+                {
+                  'resolvedAddress': '2001:0db8:0000:0000:0000:0000:0000:0001',
+                  'timings': [
+                    {'rtt': 11.2},
+                  ],
+                },
+              ]),
+            ],
+          }),
+          200,
+        );
+      });
+      final v6Res = await LatencyVerifier(
+        client: v6CascadeClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('2001:db8::1', [tokyoGroup, utahGroup]);
+      expect(v6Res.outcome, LatencyOutcome.verified);
+      expect(v6Res.probeMethod, ProbeMethod.traceroute);
+      expect(v6Res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(v6Res.verdictsByGroupIndex[1], ClusterVerdict.ruledOut);
+    });
+
+    test('5. Cascade Stage 4 (traceroute incomplete border convergence) yields Tier 2 Likely, never Verified/Ruled out', () async {
+      var seq = 0;
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        if (seq < 4) {
+          return http.Response(
+            jsonEncode({
+              'id': 'm-$seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Dallas', 'US', 32.78, -96.80, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-4',
+            'status': 'finished',
+            'results': [
+              traceProbe('Dallas', 'US', 32.78, -96.80, [
+                {
+                  'resolvedAddress': '10.0.0.1',
+                  'timings': [
+                    {'rtt': 0.6},
+                  ],
+                },
+                {
+                  'resolvedAddress': '203.0.113.10',
+                  'timings': [
+                    {'rtt': 4.2},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.12',
+                  'timings': [
+                    {'rtt': 19.0},
+                  ],
+                },
+              ]),
+              traceProbe('New York', 'US', 40.71, -74.01, [
+                {
+                  'resolvedAddress': '10.0.0.2',
+                  'timings': [
+                    {'rtt': 0.9},
+                  ],
+                },
+                {
+                  'resolvedAddress': '203.0.113.20',
+                  'timings': [
+                    {'rtt': 35.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.45',
+                  'timings': [
+                    {'rtt': 162.0},
+                  ],
+                },
+              ]),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.99', [dallasGroup, nyGroup]);
+
+      expect(res.outcome, LatencyOutcome.likely);
+      expect(res.probeMethod, ProbeMethod.traceroute);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.likely);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.plausible);
+      expect(res.ruledOutCount, 0);
+      expect(res.bestEvidence?.city, 'Dallas');
+      expect(res.bestEvidence?.minRttMs, 19.0);
+
+      // IPv6 /48 border subnet convergence at hop 3 also yields Likely
+      var v6Seq = 0;
+      final v6BorderClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          v6Seq++;
+          return http.Response(jsonEncode({'id': 'v6b-$v6Seq'}), 202);
+        }
+        if (v6Seq < 4) {
+          return http.Response(
+            jsonEncode({
+              'id': 'v6b-$v6Seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Dallas', 'US', 32.78, -96.80, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'v6b-4',
+            'status': 'finished',
+            'results': [
+              traceProbe('Dallas', 'US', 32.78, -96.80, [
+                {
+                  'resolvedAddress': '2001:4860:1::1',
+                  'timings': [
+                    {'rtt': 2.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '2001:4860:2::1',
+                  'timings': [
+                    {'rtt': 5.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '2001:db8:abcd:1::1',
+                  'timings': [
+                    {'rtt': 21.0},
+                  ],
+                },
+              ]),
+              traceProbe('New York', 'US', 40.71, -74.01, [
+                {
+                  'resolvedAddress': '2001:4860:3::1',
+                  'timings': [
+                    {'rtt': 12.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '2001:4860:4::1',
+                  'timings': [
+                    {'rtt': 40.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '2001:db8:abcd:2::2',
+                  'timings': [
+                    {'rtt': 150.0},
+                  ],
+                },
+              ]),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final v6BorderRes = await LatencyVerifier(
+        client: v6BorderClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('2001:db8:ffff::1', [dallasGroup, nyGroup]);
+      expect(v6BorderRes.outcome, LatencyOutcome.likely);
+      expect(v6BorderRes.probeMethod, ProbeMethod.traceroute);
+      expect(v6BorderRes.verdictsByGroupIndex[0], ClusterVerdict.likely);
+      expect(v6BorderRes.verdictsByGroupIndex[1], ClusterVerdict.plausible);
+      expect(v6BorderRes.ruledOutCount, 0);
+    });
+
+    test('6. Incomplete traceroute early-drop safety ignores hop <= 2 and private IPs', () async {
+      MockClient traceFailClient(List<Map<String, dynamic>> traceResults) {
+        var seq = 0;
+        return MockClient((req) async {
+          if (req.method == 'POST') {
+            seq++;
+            return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+          }
+          if (seq < 4) {
+            return http.Response(
+              jsonEncode({
+                'id': 'm-$seq',
+                'status': 'finished',
+                'results': [
+                  pingProbe('Dallas', 'US', 32.78, -96.80, loss: 100),
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response(
+            jsonEncode({
+              'id': 'm-4',
+              'status': 'finished',
+              'results': traceResults,
+            }),
+            200,
+          );
+        });
+      }
+
+      // Stops at hop 2 public IP at 1.5 ms -> ignored
+      final hop2Res = await LatencyVerifier(
+        client: traceFailClient([
+          traceProbe('Dallas', 'US', 32.78, -96.80, [
+            {
+              'resolvedAddress': '10.0.0.1',
+              'timings': [
+                {'rtt': 0.5},
+              ],
+            },
+            {
+              'resolvedAddress': '198.51.100.12',
+              'timings': [
+                {'rtt': 1.5},
+              ],
+            },
+            {'resolvedAddress': null, 'timings': <dynamic>[]},
+          ]),
+          traceProbe('New York', 'US', 40.71, -74.01, [
+            {
+              'resolvedAddress': '10.0.0.2',
+              'timings': [
+                {'rtt': 0.7},
+              ],
+            },
+            {
+              'resolvedAddress': '198.51.100.45',
+              'timings': [
+                {'rtt': 45.0},
+              ],
+            },
+          ]),
+        ]),
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.99', [dallasGroup, nyGroup]);
+
+      expect(hop2Res.outcome, LatencyOutcome.inconclusive);
+      expect(hop2Res.pingBlocked, isTrue);
+      expect(hop2Res.ruledOutCount, 0);
+
+      // Private IP hops only (10.x / 192.168.x) at 1.5 ms -> ignored
+      final privateRes = await LatencyVerifier(
+        client: traceFailClient([
+          traceProbe('Dallas', 'US', 32.78, -96.80, [
+            {
+              'resolvedAddress': '10.0.0.1',
+              'timings': [
+                {'rtt': 0.5},
+              ],
+            },
+            {
+              'resolvedAddress': '10.0.0.2',
+              'timings': [
+                {'rtt': 1.0},
+              ],
+            },
+            {
+              'resolvedAddress': '192.168.1.1',
+              'timings': [
+                {'rtt': 1.5},
+              ],
+            },
+          ]),
+        ]),
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.99', [dallasGroup, nyGroup]);
+
+      expect(privateRes.outcome, LatencyOutcome.inconclusive);
+      expect(privateRes.pingBlocked, isTrue);
+      expect(privateRes.ruledOutCount, 0);
+
+      // Hop 3 public IPs on different subnets (no /24 convergence and hop < 4) -> inconclusive
+      final diffSubnetRes = await LatencyVerifier(
+        client: traceFailClient([
+          traceProbe('Dallas', 'US', 32.78, -96.80, [
+            {
+              'resolvedAddress': '10.0.0.1',
+              'timings': [
+                {'rtt': 0.5},
+              ],
+            },
+            {
+              'resolvedAddress': '203.0.113.10',
+              'timings': [
+                {'rtt': 4.0},
+              ],
+            },
+            {
+              'resolvedAddress': '198.51.100.12',
+              'timings': [
+                {'rtt': 19.0},
+              ],
+            },
+          ]),
+          traceProbe('New York', 'US', 40.71, -74.01, [
+            {
+              'resolvedAddress': '10.0.0.2',
+              'timings': [
+                {'rtt': 0.8},
+              ],
+            },
+            {
+              'resolvedAddress': '203.0.113.20',
+              'timings': [
+                {'rtt': 35.0},
+              ],
+            },
+            {
+              'resolvedAddress': '203.0.113.45',
+              'timings': [
+                {'rtt': 162.0},
+              ],
+            },
+          ]),
+        ]),
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.99', [dallasGroup, nyGroup]);
+
+      expect(diffSubnetRes.outcome, LatencyOutcome.inconclusive);
+      expect(diffSubnetRes.pingBlocked, isFalse);
+      expect(diffSubnetRes.ruledOutCount, 0);
+    });
+
+    test('7. Tier 2 Likely with direct pings promotes Dallas (38 ms) over New York (88 ms) and inherits <= 500 km', () async {
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-t2'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-t2',
+            'status': 'finished',
+            'results': [
+              pingProbe('Dallas', 'US', 32.78, -96.80, minRtt: 38.0),
+              pingProbe('New York', 'US', 40.71, -74.01, minRtt: 88.0),
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.50', [dallasGroup, nyGroup, austinGroup]);
+
+      expect(res.outcome, LatencyOutcome.likely);
+      expect(res.probeMethod, ProbeMethod.icmp);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.likely);
+      expect(res.verdictsByGroupIndex[1], ClusterVerdict.plausible);
+      expect(res.verdictsByGroupIndex[2], ClusterVerdict.likely);
+      expect(res.ruledOutCount, 0);
+      expect(res.bestEvidence?.city, 'Dallas');
+      expect(res.bestEvidence?.minRttMs, 38.0);
+    });
+
+    test('8. Tier 2 rejection cases: >= 100 ms, ratio < 2x or margin < 20 ms, and < 2 local candidates', () async {
+      Future<LatencyVerification> verifyPingPair(
+        List<Map<String, dynamic>> probes,
+      ) {
+        final client = MockClient((req) async {
+          if (req.method == 'POST') {
+            return http.Response(jsonEncode({'id': 'm-rej'}), 202);
+          }
+          return http.Response(
+            jsonEncode({
+              'id': 'm-rej',
+              'status': 'finished',
+              'results': probes,
+            }),
+            200,
+          );
+        });
+        return LatencyVerifier(
+          client: client,
+          pollInterval: const Duration(milliseconds: 5),
+        ).verify('198.51.100.50', [dallasGroup, nyGroup]);
+      }
+
+      // (a) Both >= 100 ms (140 ms vs 290 ms) -> inconclusive
+      final highRttRes = await verifyPingPair([
+        pingProbe('Dallas', 'US', 32.78, -96.80, minRtt: 140.0),
+        pingProbe('New York', 'US', 40.71, -74.01, minRtt: 290.0),
+      ]);
+      expect(highRttRes.outcome, LatencyOutcome.inconclusive);
+      expect(highRttRes.pingBlocked, isFalse);
+
+      // (b) Ratio < 2x or margin < 20 ms (32 ms vs 45 ms) -> inconclusive
+      final closeRttRes = await verifyPingPair([
+        pingProbe('Dallas', 'US', 32.78, -96.80, minRtt: 32.0),
+        pingProbe('New York', 'US', 40.71, -74.01, minRtt: 45.0),
+      ]);
+      expect(closeRttRes.outcome, LatencyOutcome.inconclusive);
+      expect(closeRttRes.pingBlocked, isFalse);
+
+      // (b2) Margin < 20 ms even when ratio >= 2x (incomplete traceroute hop 4: 12 ms vs 28 ms)
+      var seq = 0;
+      final smallMarginClient = MockClient((req) async {
+        if (req.method == 'POST') {
+          seq++;
+          return http.Response(jsonEncode({'id': 'm-$seq'}), 202);
+        }
+        if (seq < 4) {
+          return http.Response(
+            jsonEncode({
+              'id': 'm-$seq',
+              'status': 'finished',
+              'results': [
+                pingProbe('Dallas', 'US', 32.78, -96.80, loss: 100),
+              ],
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-4',
+            'status': 'finished',
+            'results': [
+              traceProbe('Dallas', 'US', 32.78, -96.80, [
+                {
+                  'resolvedAddress': '10.0.0.1',
+                  'timings': [
+                    {'rtt': 0.5},
+                  ],
+                },
+                {
+                  'resolvedAddress': '203.0.113.10',
+                  'timings': [
+                    {'rtt': 3.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.1',
+                  'timings': [
+                    {'rtt': 7.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.12',
+                  'timings': [
+                    {'rtt': 12.0},
+                  ],
+                },
+              ]),
+              traceProbe('New York', 'US', 40.71, -74.01, [
+                {
+                  'resolvedAddress': '10.0.0.2',
+                  'timings': [
+                    {'rtt': 0.8},
+                  ],
+                },
+                {
+                  'resolvedAddress': '203.0.113.20',
+                  'timings': [
+                    {'rtt': 10.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.2',
+                  'timings': [
+                    {'rtt': 18.0},
+                  ],
+                },
+                {
+                  'resolvedAddress': '198.51.100.45',
+                  'timings': [
+                    {'rtt': 28.0},
+                  ],
+                },
+              ]),
+            ],
+          }),
+          200,
+        );
+      });
+      final smallMarginRes = await LatencyVerifier(
+        client: smallMarginClient,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.99', [dallasGroup, nyGroup]);
+      expect(smallMarginRes.outcome, LatencyOutcome.inconclusive);
+      expect(smallMarginRes.pingBlocked, isFalse);
+
+      // (c) Only 1 candidate has a local probe (<= 1,000 km) -> inconclusive
+      final singleLocalRes = await verifyPingPair([
+        pingProbe('Dallas', 'US', 32.78, -96.80, minRtt: 38.0),
+        pingProbe('London', 'GB', 51.51, -0.13, minRtt: 150.0),
+      ]);
+      expect(singleLocalRes.outcome, LatencyOutcome.inconclusive);
+      expect(singleLocalRes.pingBlocked, isFalse);
+    });
+
+    test('9. LocationConsensus.rank & confidence handle ClusterVerdict.likely', () {
+      final verifiedLowWeight = LocationGroup(
+        city: 'Austin',
+        region: 'Texas',
+        country: 'United States',
+        displayLocation: 'Austin, Texas, United States',
+        verdict: ClusterVerdict.verified,
+        providers: [_estimate(providerName: 'ipwho.is', latitude: 30.27, longitude: -97.74)],
+      );
+      final likelyLowWeight = LocationGroup(
+        city: 'Dallas',
+        region: 'Texas',
+        country: 'United States',
+        displayLocation: 'Dallas, Texas, United States',
+        verdict: ClusterVerdict.likely,
+        providers: [_estimate(providerName: 'ipwho.is', latitude: 32.78, longitude: -96.80)],
+      );
+      final plausibleHighWeight = LocationGroup(
+        city: 'New York',
+        region: 'New York',
+        country: 'United States',
+        displayLocation: 'New York, New York, United States',
+        verdict: ClusterVerdict.plausible,
+        providers: [
+          _estimate(providerName: 'GeoJS', latitude: 40.71, longitude: -74.01),
+          _estimate(providerName: 'IP.SB', latitude: 40.71, longitude: -74.01),
+        ],
+      );
+      final unknownHighWeight = LocationGroup(
+        city: 'Chicago',
+        region: 'Illinois',
+        country: 'United States',
+        displayLocation: 'Chicago, Illinois, United States',
+        verdict: ClusterVerdict.unknown,
+        providers: [
+          _estimate(providerName: 'ip.guide', latitude: 41.88, longitude: -87.63),
+        ],
+      );
+      final ruledOutHighWeight = LocationGroup(
+        city: 'Miami',
+        region: 'Florida',
+        country: 'United States',
+        displayLocation: 'Miami, Florida, United States',
+        verdict: ClusterVerdict.ruledOut,
+        providers: [
+          _estimate(providerName: 'GeoJS', latitude: 25.76, longitude: -80.19),
+          _estimate(providerName: 'IP.SB', latitude: 25.76, longitude: -80.19),
+        ],
+      );
+
+      final ranked = LocationConsensus.rank([
+        plausibleHighWeight,
+        ruledOutHighWeight,
+        likelyLowWeight,
+        unknownHighWeight,
+        verifiedLowWeight,
+      ]);
+
+      expect(
+        ranked.map((g) => g.city).toList(),
+        ['Austin', 'Dallas', 'New York', 'Chicago', 'Miami'],
+      );
+
+      expect(
+        LocationConsensus.confidence(
+          [likelyLowWeight, plausibleHighWeight],
+          verified: false,
+        ),
+        ConsensusConfidence.medium,
+      );
+      expect(
+        LocationConsensus.confidence(
+          [unknownHighWeight, plausibleHighWeight],
+          verified: false,
+          likely: true,
+        ),
+        ConsensusConfidence.medium,
+      );
+      expect(
+        LocationConsensus.confidence(
+          [verifiedLowWeight, likelyLowWeight],
+          verified: false,
+        ),
+        ConsensusConfidence.high,
+      );
+    });
+
+    testWidgets('10. Widget Likely state renders status row, amber badge, medium confidence, promoted card, and expanded maps', (tester) async {
+      final nyHighTrust = [
+        for (final name in ['GeoJS', 'IP.SB'])
+          _estimate(
+            providerName: name,
+            ip: '198.51.100.50',
+            city: 'New York',
+            region: 'New York',
+            country: 'United States',
+            asn: 'AS19999',
+            isp: 'Regional Host',
+            latitude: 40.7128,
+            longitude: -74.0060,
+          ),
+      ];
+      final dallasLowerWeight = [
+        _estimate(
+          providerName: 'ip.guide',
+          ip: '198.51.100.50',
+          city: 'Dallas',
+          region: 'Texas',
+          country: 'United States',
+          asn: 'AS19999',
+          isp: 'Regional Host',
+          latitude: 32.7767,
+          longitude: -96.7970,
+        ),
+      ];
+      final allEsts = [...nyHighTrust, ...dallasLowerWeight];
+      final initialGroups = LocationConsensus.group(allEsts);
+      expect(initialGroups.first.city, 'New York');
+      expect(initialGroups[1].city, 'Dallas');
+
+      final settled = LookupResult(
+        queriedTarget: '198.51.100.50',
+        estimates: allEsts,
+        locationGroups: initialGroups,
+        failedProviders: const [],
+        consensusSummary:
+            LocationConsensus.summarize(initialGroups, allEsts.length),
+        asnSummary: IpGeoService.summarizeAsn(allEsts),
+        detectedIp: '198.51.100.50',
+        isCustomLookup: true,
+        lookupSeq: 1,
+      );
+
+      final verifyCompleter = Completer<LatencyVerification>();
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              settled.copyWith(lookupSeq: lookupSeq),
+          latencyVerifyFn: (ip, groups) => verifyCompleter.future,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Verifying by latency…'), findsOneWidget);
+      expect(find.bySemanticsLabel('Confidence: low'), findsOneWidget);
+
+      verifyCompleter.complete(
+        LatencyVerification(
+          ip: '198.51.100.50',
+          outcome: LatencyOutcome.likely,
+          verdictsByGroupIndex: const {
+            0: ClusterVerdict.plausible,
+            1: ClusterVerdict.likely,
+          },
+          evidenceByGroupIndex: const {
+            1: ProbeEvidence(
+              city: 'Dallas',
+              country: 'US',
+              minRttMs: 38.0,
+              distanceKm: 5,
+            ),
+          },
+          bestEvidence: const ProbeEvidence(
+            city: 'Dallas',
+            country: 'US',
+            minRttMs: 38.0,
+            distanceKm: 5,
+          ),
+          ruledOutCount: 0,
+          measuredAt: DateTime.now(),
+          probeMethod: ProbeMethod.icmp,
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      expect(find.text('Likely · Dallas probe 38.0 ms'), findsOneWidget);
+      expect(find.text('Likely · 38.0 ms'), findsOneWidget);
+      expect(find.bySemanticsLabel('Confidence: medium'), findsOneWidget);
+
+      final cards = tester
+          .widgetList<ClusterMapCard>(find.byType(ClusterMapCard))
+          .toList();
+      expect(cards.length, 2);
+      expect(cards[0].group.displayLocation, 'Dallas, Texas, United States');
+      expect(
+        cards[1].group.displayLocation,
+        'New York, New York, United States',
+      );
+
+      // Both maps remain expanded at full opacity
+      expect(find.byType(FlutterMap), findsNWidgets(2));
+      for (var i = 0; i < 2; i++) {
+        final cardOpacity = tester.widget<AnimatedOpacity>(
+          find
+              .descendant(
+                of: find.byType(ClusterMapCard).at(i),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        );
+        expect(cardOpacity.opacity, 1.0);
+      }
+    });
+  });
 }
+

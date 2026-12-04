@@ -757,6 +757,14 @@ class LocationConsensus {
     return _distance.as(LengthUnit.Kilometer, a, b);
   }
 
+  static int _verdictPriority(ClusterVerdict verdict) {
+    return switch (verdict) {
+      ClusterVerdict.verified => 0,
+      ClusterVerdict.likely => 1,
+      _ => 2,
+    };
+  }
+
   static List<LocationGroup> rank(List<LocationGroup> groups) {
     final sorted = [...groups];
     sorted.sort((a, b) {
@@ -764,9 +772,9 @@ class LocationConsensus {
       final bRuledOut = b.verdict == ClusterVerdict.ruledOut ? 1 : 0;
       if (aRuledOut != bRuledOut) return aRuledOut.compareTo(bRuledOut);
 
-      final aVerified = a.verdict == ClusterVerdict.verified ? 0 : 1;
-      final bVerified = b.verdict == ClusterVerdict.verified ? 0 : 1;
-      if (aVerified != bVerified) return aVerified.compareTo(bVerified);
+      final verdictCmp =
+          _verdictPriority(a.verdict).compareTo(_verdictPriority(b.verdict));
+      if (verdictCmp != 0) return verdictCmp;
 
       final weightDiff = b.totalWeight - a.totalWeight;
       if (weightDiff.abs() > 1e-9) {
@@ -805,12 +813,16 @@ class LocationConsensus {
   static ConsensusConfidence confidence(
     List<LocationGroup> groups, {
     required bool verified,
+    bool likely = false,
   }) {
     if (groups.isEmpty) return ConsensusConfidence.low;
     if (verified || groups.any((g) => g.verdict == ClusterVerdict.verified)) {
       return ConsensusConfidence.high;
     }
     if (groups.length == 1) return ConsensusConfidence.high;
+    if (likely || groups.any((g) => g.verdict == ClusterVerdict.likely)) {
+      return ConsensusConfidence.medium;
+    }
 
     final ranked = rank(groups);
     final nonRuledOut = ranked
