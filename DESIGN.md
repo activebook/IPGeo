@@ -88,5 +88,5 @@ Each of the 10 providers is assigned a distinct color used consistently across m
 ## 5. Accordion & Provider Row Ergonomics
 
 - **Compact Collapsible Headers**: Both `Providers (N)` and `Unavailable (N)` use a slim `36px` header row with a smooth `150ms` chevron rotation and `Curves.easeOutCubic` height transition.
-- **Tight Horizontal Rhythm**: Provider rows use `12px` outer horizontal padding and an `8px` gap between the colored status icon (`15px`), text column, and right-aligned latency label—maximizing horizontal room so `lat, lng · ASN · Owner` fits cleanly on a single `11px` ellipsis-clipped line beneath the `13.5px` provider name.
+- **Tight Adaptive Rhythm**: Provider rows use `12px` outer horizontal padding and an `8px` icon gap, with latency (`ms`) right-aligned on the provider title row so the `11px` details line (`lat, lng · ASN · Owner`) claims the full card width—fitting cleanly on one line on Web and wrapping smoothly up to two lines without truncation on narrow Android screens.
 - **Sanitized Failure States**: Providers that fail, time out, or lack coordinates are grouped under `Unavailable (N)` (collapsed by default unless all providers failed) with concise human-readable reasons (`Failed to fetch`, `Request timed out`, `HTTP 429`)—never exposing raw request URIs or verbose stack prefixes.

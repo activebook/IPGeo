@@ -10,6 +10,7 @@ export 'services/ip_geo_service.dart';
 export 'services/location_consensus.dart';
 export 'ui/home_page.dart';
 export 'ui/widgets/cluster_map_card.dart';
+export 'ui/widgets/collapsible_section.dart';
 export 'ui/widgets/summary_cards.dart';
 
 void main() {

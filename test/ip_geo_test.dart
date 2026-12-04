@@ -1099,5 +1099,42 @@ void main() {
       await tester.ensureVisible(rowFinder);
       expect(rowFinder.hitTestable(), findsOneWidget);
     });
+
+    testWidgets('ProviderRow places latency on title line and wraps long details cleanly on narrow screens', (tester) async {
+      const longSubtitle =
+          '41.2591, -95.8517 · AS396982 · Comcast Cable Communications Holdings, LLC';
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SizedBox(
+                width: 310,
+                child: Card(
+                  child: ProviderRow(
+                    icon: Icons.check_circle,
+                    iconColor: Color(0xFFA78BFA),
+                    title: 'ip.guide',
+                    subtitle: longSubtitle,
+                    subtitleColor: Color(0xFF64748B),
+                    latencyMs: 235,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final titleBox = tester.getRect(find.text('ip.guide'));
+      final latencyBox = tester.getRect(find.text('235 ms'));
+      final subtitleBox = tester.getRect(find.text(longSubtitle));
+
+      // Latency shares Line 1 above the details line, leaving full card width for details
+      expect((latencyBox.top - titleBox.top).abs(), lessThan(4.0));
+      expect(subtitleBox.top, greaterThanOrEqualTo(titleBox.bottom - 1.0));
+      expect(subtitleBox.height, greaterThan(18.0));
+    });
   });
 }

@@ -240,26 +240,39 @@ class _SkeletonLoadingViewState extends State<SkeletonLoadingView>
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ShimmerBox(t: t, width: 15, height: 15, radius: 8),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 1.5),
+                    child: ShimmerBox(t: t, width: 15, height: 15, radius: 8),
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ShimmerBox(
-                          t: t,
-                          width: 85 + (i % 3) * 20,
-                          height: 12,
-                          radius: 6,
+                        Row(
+                          children: [
+                            ShimmerBox(
+                              t: t,
+                              width: 85 + (i % 3) * 20,
+                              height: 12,
+                              radius: 6,
+                            ),
+                            const Spacer(),
+                            ShimmerBox(t: t, width: 40, height: 10, radius: 5),
+                          ],
                         ),
                         const SizedBox(height: 5),
-                        ShimmerBox(t: t, width: 195, height: 10, radius: 5),
+                        ShimmerBox(
+                          t: t,
+                          width: double.infinity,
+                          height: 10,
+                          radius: 5,
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  ShimmerBox(t: t, width: 40, height: 10, radius: 5),
                 ],
               ),
             ),
