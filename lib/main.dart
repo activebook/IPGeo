@@ -1,5 +1,10 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 
 import 'models/geo_models.dart';
@@ -17,7 +22,45 @@ export 'ui/widgets/collapsible_section.dart';
 export 'ui/widgets/splash_and_skeleton.dart';
 export 'ui/widgets/summary_cards.dart';
 
-void main() {
+Future<void> _precacheAppIcon() async {
+  final completer = Completer<void>();
+  final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+  final config = ImageConfiguration(
+    bundle: rootBundle,
+    devicePixelRatio: view?.devicePixelRatio ?? 1.0,
+    platform: defaultTargetPlatform,
+  );
+  final stream = const AssetImage('assets/images/app_icon.png').resolve(config);
+  late final ImageStreamListener listener;
+  listener = ImageStreamListener(
+    (ImageInfo image, bool synchronousCall) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      SchedulerBinding.instance.addPostFrameCallback((_) {
+        image.dispose();
+        stream.removeListener(listener);
+      });
+    },
+    onError: (_, __) {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      stream.removeListener(listener);
+    },
+  );
+  stream.addListener(listener);
+  await completer.future.timeout(
+    const Duration(milliseconds: 2500),
+    onTimeout: () {
+      stream.removeListener(listener);
+    },
+  );
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await _precacheAppIcon();
   runApp(const IpGeolocationApp());
 }
 

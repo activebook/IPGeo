@@ -46,7 +46,6 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
 
   late bool _showSplash;
   bool _splashCountdownStarted = false;
-  bool _splashIconReady = false;
   Timer? _splashTimer;
   bool _showSearch = false;
   bool _loading = false;
@@ -76,16 +75,11 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     if (_showSplash && !_splashCountdownStarted) {
       _splashCountdownStarted = true;
       precacheImage(const AssetImage('assets/images/app_icon.png'), context)
-          .timeout(const Duration(milliseconds: 2500), onTimeout: () {})
-          .catchError((_) {})
-          .whenComplete(() {
-        if (!mounted) return;
-        setState(() => _splashIconReady = true);
-        _splashTimer = Timer(widget.splashDuration, () {
-          if (mounted) {
-            setState(() => _showSplash = false);
-          }
-        });
+          .catchError((_) {});
+      _splashTimer = Timer(widget.splashDuration, () {
+        if (mounted) {
+          setState(() => _showSplash = false);
+        }
       });
     }
   }
@@ -459,9 +453,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           switchInCurve: Curves.easeOut,
           switchOutCurve: Curves.easeIn,
           child: _showSplash
-              ? SplashView(
-                  key: const ValueKey('splash'),
-                  iconReady: _splashIconReady,
+              ? const SplashView(
+                  key: ValueKey('splash'),
                 )
               : SafeArea(
                   key: const ValueKey('home'),
@@ -516,6 +509,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
               'assets/images/app_icon.png',
               width: 26,
               height: 26,
+              gaplessPlayback: true,
               errorBuilder: (_, __, ___) => const Icon(
                 Icons.radar,
                 color: Color(0xFF0D9488),

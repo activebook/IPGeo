@@ -989,6 +989,13 @@ void main() {
       expect(find.text('IPGeo'), findsOneWidget);
       expect(find.text('Multi-Provider IP Geolocation'), findsNothing);
       expect(find.byType(Image), findsOneWidget);
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('splash')),
+          matching: find.byType(AnimatedOpacity),
+        ),
+        findsNothing,
+      );
 
       await tester.pump(const Duration(milliseconds: 260));
       await tester.pumpAndSettle();

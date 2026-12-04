@@ -2,9 +2,7 @@
 import 'package:flutter/material.dart';
 
 class SplashView extends StatelessWidget {
-  final bool iconReady;
-
-  const SplashView({super.key, this.iconReady = true});
+  const SplashView({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -16,37 +14,33 @@ class SplashView extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            AnimatedOpacity(
-              duration: const Duration(milliseconds: 180),
-              opacity: iconReady ? 1.0 : 0.0,
-              child: Container(
-                width: 112,
-                height: 112,
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(26),
-                  border: Border.all(color: const Color(0xFFE2E8F0)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.07),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(25),
-                  child: Image.asset(
-                    'assets/images/app_icon.png',
-                    fit: BoxFit.cover,
-                    gaplessPlayback: true,
-                    errorBuilder: (_, __, ___) => const ColoredBox(
-                      color: Colors.white,
-                      child: Icon(
-                        Icons.radar,
-                        size: 56,
-                        color: Color(0xFF0D9488),
-                      ),
+            Container(
+              width: 112,
+              height: 112,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(26),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.07),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(25),
+                child: Image.asset(
+                  'assets/images/app_icon.png',
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, __, ___) => const ColoredBox(
+                    color: Colors.white,
+                    child: Icon(
+                      Icons.radar,
+                      size: 56,
+                      color: Color(0xFF0D9488),
                     ),
                   ),
                 ),
