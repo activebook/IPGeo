@@ -672,6 +672,19 @@ void main() {
         find.text('37.3861, -122.0839 · AS15169 · Google LLC'),
         findsOneWidget,
       );
+
+      // Verify custom accordion collapses and expands cleanly
+      final providerFinder = find.text('Providers (1)');
+      await tester.ensureVisible(providerFinder);
+      final rowFinder = find.text('37.3861, -122.0839 · AS15169 · Google LLC');
+      await tester.tap(providerFinder);
+      await tester.pumpAndSettle();
+      expect(rowFinder.hitTestable(), findsNothing);
+
+      await tester.tap(providerFinder);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(rowFinder);
+      expect(rowFinder.hitTestable(), findsOneWidget);
     });
   });
 }

@@ -36,18 +36,20 @@ class IpGeolocationApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        brightness: Brightness.dark,
+        brightness: Brightness.light,
         colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF38BDF8),
-          brightness: Brightness.dark,
-          surface: const Color(0xFF0F172A),
+          seedColor: const Color(0xFF0D9488),
+          brightness: Brightness.light,
+          surface: Colors.white,
         ),
-        scaffoldBackgroundColor: const Color(0xFF060A14),
+        scaffoldBackgroundColor: const Color(0xFFF1F5F9),
         cardTheme: CardThemeData(
-          color: const Color(0xFF1E293B),
+          color: Colors.white,
+          elevation: 0,
+          margin: EdgeInsets.zero,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(16),
-            side: const BorderSide(color: Color(0xFF334155)),
+            side: const BorderSide(color: Color(0xFFE2E8F0)),
           ),
         ),
       ),
@@ -1915,7 +1917,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                           constraints: BoxConstraints(
                             minHeight: constraints.maxHeight,
                           ),
-                          color: const Color(0xFF0B1120),
+                          color: const Color(0xFFF8FAFC),
                           child: SingleChildScrollView(
                             padding: const EdgeInsets.all(16),
                             child: Column(
@@ -1923,16 +1925,24 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                               children: [
                                 Row(
                                   children: [
-                                    ClipRRect(
-                                      borderRadius: BorderRadius.circular(7),
-                                      child: Image.asset(
-                                        'assets/images/app_icon.png',
-                                        width: 26,
-                                        height: 26,
-                                        errorBuilder: (_, __, ___) =>
-                                            const Icon(
-                                          Icons.radar,
-                                          color: Color(0xFF38BDF8),
+                                    Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(8),
+                                        border: Border.all(
+                                          color: const Color(0xFFE2E8F0),
+                                        ),
+                                      ),
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(7),
+                                        child: Image.asset(
+                                          'assets/images/app_icon.png',
+                                          width: 26,
+                                          height: 26,
+                                          errorBuilder: (_, __, ___) =>
+                                              const Icon(
+                                            Icons.radar,
+                                            color: Color(0xFF0D9488),
+                                          ),
                                         ),
                                       ),
                                     ),
@@ -1943,6 +1953,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                         style: TextStyle(
                                           fontSize: 18,
                                           fontWeight: FontWeight.w700,
+                                          color: Color(0xFF0F172A),
                                         ),
                                       ),
                                     ),
@@ -1956,6 +1967,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                         _showSearch
                                             ? Icons.close
                                             : Icons.search,
+                                        color: const Color(0xFF334155),
                                       ),
                                       tooltip: _showSearch
                                           ? 'Close Search'
@@ -2008,9 +2020,15 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
                     hintText: 'Enter IPv4 or IPv6 (blank = Local)',
+                    hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
                     errorText: _inputError,
                     errorMaxLines: 2,
-                    prefixIcon: const Icon(Icons.public),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    prefixIcon: const Icon(
+                      Icons.public,
+                      color: Color(0xFF64748B),
+                    ),
                     suffixIcon: value.text.isEmpty
                         ? null
                         : IconButton(
@@ -2020,10 +2038,20 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                     _ipController.clear();
                                     setState(() => _inputError = null);
                                   },
-                            icon: const Icon(Icons.clear),
+                            icon: const Icon(
+                              Icons.clear,
+                              color: Color(0xFF64748B),
+                            ),
                             tooltip: 'Clear',
                           ),
-                    border: const OutlineInputBorder(),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(10),
+                      borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    ),
                     isDense: true,
                   ),
                   onSubmitted: _loading ? null : (v) => _runLookup(customIp: v),
@@ -2040,7 +2068,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                       foregroundColor: Colors.white,
                       disabledBackgroundColor:
                           const Color(0xFF064E3B).withValues(alpha: 0.45),
-                      disabledForegroundColor: Colors.white54,
+                      disabledForegroundColor: Colors.white70,
                     ),
                     onPressed: _loading
                         ? null
@@ -2056,6 +2084,10 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF1E293B),
+                      foregroundColor: Colors.white,
+                    ),
                     onPressed: _loading
                         ? null
                         : () => _runLookup(customIp: _ipController.text),
@@ -2091,14 +2123,20 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         _StatTile(
           label: 'Geo Consensus',
           value: result.consensusSummary,
-          icon: Icons.verified_user,
+          icon: Icons.verified_user_outlined,
+          iconColor: const Color(0xFF059669),
+          iconBgColor: const Color(0xFFECFDF5),
+          iconBorderColor: const Color(0xFFD1FAE5),
         ),
         if (result.asnSummary != null) ...[
           const SizedBox(height: 10),
           _StatTile(
             label: 'ASN & Owner',
             value: result.asnSummary!,
-            icon: Icons.router,
+            icon: Icons.router_outlined,
+            iconColor: const Color(0xFFD97706),
+            iconBgColor: const Color(0xFFFFFBEB),
+            iconBorderColor: const Color(0xFFFEF3C7),
           ),
         ],
       ],
@@ -2128,7 +2166,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
               child: Center(
                 child: Text(
                   'No geolocation coordinates available.',
-                  style: TextStyle(color: Colors.white60),
+                  style: TextStyle(color: Color(0xFF64748B)),
                 ),
               ),
             ),
@@ -2136,7 +2174,6 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         else
           for (final group in locationGroups) ...[
             Card(
-              clipBehavior: Clip.antiAlias,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -2163,6 +2200,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                             style: const TextStyle(
                               fontSize: 13,
                               fontWeight: FontWeight.w600,
+                              color: Color(0xFF0F172A),
                             ),
                           ),
                         ),
@@ -2171,119 +2209,89 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                   ),
                   SizedBox(
                     height: mapHeight,
-                    child: Stack(
-                      children: [
-                        FlutterMap(
-                          key: ValueKey(
-                            '${result.lookupSeq}:${result.detectedIp}:${group.displayLocation}:${group.providers.map((p) => '${p.latitude!.toStringAsFixed(4)},${p.longitude!.toStringAsFixed(4)}').join('|')}',
-                          ),
-                          options: _buildMapOptions(
-                            group.providers,
-                            interactive: false,
-                          ),
+                    child: RepaintBoundary(
+                      child: ClipRect(
+                        child: Stack(
                           children: [
-                            TileLayer(
-                              urlTemplate:
-                                  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-                              userAgentPackageName:
-                                  'com.example.ip_geo_triangulator',
-                            ),
-                            MarkerLayer(
-                              markers: [
-                                for (final p in group.providers)
-                                  Marker(
-                                    point: p.latLng!,
-                                    width: 30,
-                                    height: 30,
-                                    child: Icon(
-                                      Icons.location_on,
-                                      color: p.color,
-                                      size: 26,
-                                    ),
-                                  ),
+                            FlutterMap(
+                              key: ValueKey(
+                                '${result.lookupSeq}:${result.detectedIp}:${group.displayLocation}:${group.providers.map((p) => '${p.latitude!.toStringAsFixed(4)},${p.longitude!.toStringAsFixed(4)}').join('|')}',
+                              ),
+                              options: _buildMapOptions(
+                                group.providers,
+                                interactive: false,
+                              ),
+                              children: [
+                                TileLayer(
+                                  urlTemplate:
+                                      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+                                  userAgentPackageName:
+                                      'com.example.ip_geo_triangulator',
+                                ),
+                                MarkerLayer(
+                                  markers: [
+                                    for (final p in group.providers)
+                                      Marker(
+                                        point: p.latLng!,
+                                        width: 30,
+                                        height: 30,
+                                        child: Icon(
+                                          Icons.location_on,
+                                          color: p.color,
+                                          size: 26,
+                                        ),
+                                      ),
+                                  ],
+                                ),
                               ],
+                            ),
+                            Positioned(
+                              top: 8,
+                              right: 8,
+                              child: Material(
+                                color: const Color(0xEBFFFFFF),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(10),
+                                  side: const BorderSide(
+                                    color: Color(0xFFE2E8F0),
+                                  ),
+                                ),
+                                elevation: 1,
+                                shadowColor: Colors.black26,
+                                child: IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(
+                                    Icons.fullscreen,
+                                    size: 20,
+                                    color: Color(0xFF0F172A),
+                                  ),
+                                  tooltip: 'Open interactive map',
+                                  onPressed: () => _openFullScreenMap(group),
+                                ),
+                              ),
                             ),
                           ],
                         ),
-                        Positioned(
-                          top: 8,
-                          right: 8,
-                          child: Material(
-                            color: const Color(0xCC0F172A),
-                            borderRadius: BorderRadius.circular(10),
-                            child: IconButton(
-                              visualDensity: VisualDensity.compact,
-                              icon: const Icon(
-                                Icons.fullscreen,
-                                size: 20,
-                                color: Colors.white,
-                              ),
-                              tooltip: 'Open interactive map',
-                              onPressed: () => _openFullScreenMap(group),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  ExpansionTile(
-                    initiallyExpanded: true,
-                    dense: true,
-                    minTileHeight: 36,
-                    visualDensity: const VisualDensity(vertical: -3),
-                    tilePadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 0,
-                    ),
-                    childrenPadding: const EdgeInsets.only(bottom: 4),
-                    shape: const Border(),
-                    collapsedShape: const Border(),
-                    title: Text(
-                      'Providers (${group.providers.length})',
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                  _CollapsibleSection(
+                    key: ValueKey(
+                      'providers:${result.lookupSeq}:${group.displayLocation}',
+                    ),
+                    initiallyExpanded: true,
+                    title: 'Providers (${group.providers.length})',
                     children: [
                       for (final est in group.providers)
-                        ListTile(
-                          dense: true,
-                          visualDensity: const VisualDensity(vertical: -3),
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 0,
-                          ),
-                          minLeadingWidth: 20,
-                          leading: Icon(
-                            Icons.check_circle,
-                            color: est.color,
-                            size: 16,
-                          ),
-                          title: Text(
-                            est.providerName,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          subtitle: Text(
-                            '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}'
-                            '${est.asnOwnerDisplay != null ? ' · ${est.asnOwnerDisplay}' : ''}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF94A3B8),
-                            ),
-                          ),
-                          trailing: Text(
-                            '${est.latencyMs} ms',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white60,
-                            ),
-                          ),
+                        _ProviderRow(
+                          icon: Icons.check_circle,
+                          iconColor: est.color,
+                          title: est.providerName,
+                          subtitle:
+                              '${est.latitude!.toStringAsFixed(4)}, ${est.longitude!.toStringAsFixed(4)}'
+                              '${est.asnOwnerDisplay != null ? ' · ${est.asnOwnerDisplay}' : ''}',
+                          subtitleColor: const Color(0xFF64748B),
+                          latencyMs: est.latencyMs,
                         ),
                     ],
                   ),
@@ -2294,65 +2302,237 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           ],
         if (result.failedProviders.isNotEmpty)
           Card(
-            clipBehavior: Clip.antiAlias,
-            child: ExpansionTile(
+            child: _CollapsibleSection(
+              key: ValueKey('unavailable:${result.lookupSeq}'),
               initiallyExpanded: locationGroups.isEmpty,
-              dense: true,
-              minTileHeight: 36,
-              visualDensity: const VisualDensity(vertical: -3),
-              tilePadding: const EdgeInsets.symmetric(
-                horizontal: 14,
-                vertical: 0,
-              ),
-              childrenPadding: const EdgeInsets.only(bottom: 4),
-              shape: const Border(),
-              collapsedShape: const Border(),
-              leading: const Icon(
-                Icons.error_outline,
-                size: 18,
-                color: Color(0xFFFCA5A5),
-              ),
-              title: Text(
-                'Unavailable (${result.failedProviders.length})',
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
+              leadingIcon: Icons.error_outline,
+              leadingColor: const Color(0xFFDC2626),
+              title: 'Unavailable (${result.failedProviders.length})',
               children: [
                 for (final est in result.failedProviders)
-                  ListTile(
-                    dense: true,
-                    visualDensity: const VisualDensity(vertical: -3),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 0,
-                    ),
-                    title: Text(
-                      est.providerName,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                    subtitle: Text(
-                      est.error ?? 'Unavailable',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Color(0xFFFCA5A5),
-                      ),
-                    ),
-                    trailing: Text(
-                      '${est.latencyMs} ms',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.white60,
-                      ),
-                    ),
+                  _ProviderRow(
+                    icon: Icons.cancel_outlined,
+                    iconColor: const Color(0xFFEF4444),
+                    title: est.providerName,
+                    subtitle: est.error ?? 'Unavailable',
+                    subtitleColor: const Color(0xFFDC2626),
+                    latencyMs: est.latencyMs,
                   ),
               ],
             ),
           ),
       ],
+    );
+  }
+}
+
+class _CollapsibleSection extends StatefulWidget {
+  final bool initiallyExpanded;
+  final IconData? leadingIcon;
+  final Color? leadingColor;
+  final String title;
+  final List<Widget> children;
+
+  const _CollapsibleSection({
+    super.key,
+    required this.initiallyExpanded,
+    this.leadingIcon,
+    this.leadingColor,
+    required this.title,
+    required this.children,
+  });
+
+  @override
+  State<_CollapsibleSection> createState() => _CollapsibleSectionState();
+}
+
+class _CollapsibleSectionState extends State<_CollapsibleSection>
+    with SingleTickerProviderStateMixin {
+  late bool _expanded;
+  late final AnimationController _controller;
+  late final Animation<double> _sizeFactor;
+  late final Animation<double> _chevronTurns;
+  late Widget _cachedBody;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 150),
+      value: _expanded ? 1.0 : 0.0,
+    );
+    _sizeFactor = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
+    _chevronTurns = Tween<double>(begin: 0.0, end: 0.5).animate(_sizeFactor);
+    _cachedBody = _buildCachedBody();
+  }
+
+  Widget _buildCachedBody() {
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: widget.children,
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant _CollapsibleSection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.children, widget.children)) {
+      _cachedBody = _buildCachedBody();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    setState(() {
+      _expanded = !_expanded;
+      if (_expanded) {
+        _controller.forward();
+      } else {
+        _controller.reverse();
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        InkWell(
+          onTap: _toggle,
+          borderRadius: const BorderRadius.vertical(
+            bottom: Radius.circular(16),
+          ),
+          child: SizedBox(
+            height: 36,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(
+                children: [
+                  if (widget.leadingIcon != null) ...[
+                    Icon(
+                      widget.leadingIcon,
+                      size: 16,
+                      color: widget.leadingColor ?? const Color(0xFF475569),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      widget.title,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                  RotationTransition(
+                    turns: _chevronTurns,
+                    child: const Icon(
+                      Icons.expand_more,
+                      size: 18,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        SizeTransition(
+          sizeFactor: _sizeFactor,
+          alignment: Alignment.topCenter,
+          child: _cachedBody,
+        ),
+      ],
+    );
+  }
+}
+
+class _ProviderRow extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+  final Color subtitleColor;
+  final int latencyMs;
+
+  const _ProviderRow({
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+    required this.subtitleColor,
+    required this.latencyMs,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      child: Row(
+        children: [
+          Icon(icon, color: iconColor, size: 15),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F172A),
+                    height: 1.2,
+                  ),
+                ),
+                const SizedBox(height: 1),
+                Text(
+                  subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: subtitleColor,
+                    height: 1.25,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '$latencyMs ms',
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFF64748B),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -2370,11 +2550,21 @@ class _FullScreenMapPage extends StatelessWidget {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0F172A),
+        backgroundColor: Colors.white,
+        foregroundColor: const Color(0xFF0F172A),
+        surfaceTintColor: Colors.transparent,
+        bottom: const PreferredSize(
+          preferredSize: Size.fromHeight(1),
+          child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+        ),
         title: Text(
           group.displayLocation,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+          style: const TextStyle(
+            fontSize: 16,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF0F172A),
+          ),
         ),
       ),
       body: Column(
@@ -2412,7 +2602,10 @@ class _FullScreenMapPage extends StatelessWidget {
           ),
           Container(
             width: double.infinity,
-            color: const Color(0xFF0F172A),
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+            ),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             child: SafeArea(
               top: false,
@@ -2423,10 +2616,15 @@ class _FullScreenMapPage extends StatelessWidget {
                   for (final p in group.providers)
                     Chip(
                       visualDensity: VisualDensity.compact,
+                      backgroundColor: const Color(0xFFF8FAFC),
+                      side: const BorderSide(color: Color(0xFFE2E8F0)),
                       avatar: CircleAvatar(backgroundColor: p.color, radius: 5),
                       label: Text(
                         p.providerName,
-                        style: const TextStyle(fontSize: 11),
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Color(0xFF0F172A),
+                        ),
                       ),
                     ),
                 ],
@@ -2511,26 +2709,44 @@ class _DetectedIpCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(Icons.dns, size: 16, color: Color(0xFF38BDF8)),
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0FDFA),
+                  borderRadius: BorderRadius.circular(7),
+                  border: Border.all(color: const Color(0xFFCCFBF1)),
+                ),
+                child: const Icon(
+                  Icons.dns_outlined,
+                  size: 14,
+                  color: Color(0xFF0F766E),
+                ),
+              ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   isCustomLookup ? 'Target IP' : 'Detected IP',
-                  style: const TextStyle(fontSize: 11, color: Colors.white60),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF64748B),
+                  ),
                 ),
               ),
               if (isCustomLookup && onResetToSelf != null)
                 TextButton.icon(
                   style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xFF065F46),
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     minimumSize: Size.zero,
@@ -2569,9 +2785,9 @@ class _DetectedIpCard extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
         decoration: BoxDecoration(
-          color: active ? const Color(0xFF0F172A) : Colors.transparent,
+          color: active ? const Color(0xFFF8FAFC) : Colors.transparent,
           borderRadius: BorderRadius.circular(10),
-          border: active ? Border.all(color: const Color(0xFF334155)) : null,
+          border: active ? Border.all(color: const Color(0xFFE2E8F0)) : null,
         ),
         child: Row(
           children: [
@@ -2579,16 +2795,21 @@ class _DetectedIpCard extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
                 color: active
-                    ? const Color(0xFF38BDF8).withValues(alpha: 0.15)
-                    : const Color(0xFF334155),
+                    ? const Color(0xFFF0FDFA)
+                    : const Color(0xFFF1F5F9),
                 borderRadius: BorderRadius.circular(6),
+                border: active
+                    ? Border.all(color: const Color(0xFFCCFBF1))
+                    : null,
               ),
               child: Text(
                 tag,
                 style: TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w600,
-                  color: active ? const Color(0xFF7DD3FC) : Colors.white70,
+                  color: active
+                      ? const Color(0xFF0F766E)
+                      : const Color(0xFF64748B),
                 ),
               ),
             ),
@@ -2601,7 +2822,9 @@ class _DetectedIpCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
-                  color: active ? Colors.white : Colors.white70,
+                  color: active
+                      ? const Color(0xFF0F172A)
+                      : const Color(0xFF64748B),
                 ),
               ),
             ),
@@ -2616,11 +2839,17 @@ class _StatTile extends StatelessWidget {
   final String label;
   final String value;
   final IconData icon;
+  final Color iconColor;
+  final Color iconBgColor;
+  final Color iconBorderColor;
 
   const _StatTile({
     required this.label,
     required this.value,
     required this.icon,
+    required this.iconColor,
+    required this.iconBgColor,
+    required this.iconBorderColor,
   });
 
   @override
@@ -2628,21 +2857,34 @@ class _StatTile extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Row(
         children: [
-          Icon(icon, size: 16, color: const Color(0xFF38BDF8)),
-          const SizedBox(width: 8),
+          Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: iconBgColor,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: iconBorderColor),
+            ),
+            child: Icon(icon, size: 16, color: iconColor),
+          ),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   label,
-                  style: const TextStyle(fontSize: 11, color: Colors.white60),
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF64748B),
+                  ),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -2652,6 +2894,7 @@ class _StatTile extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F172A),
                   ),
                 ),
               ],
@@ -2673,7 +2916,7 @@ class _SplashView extends StatelessWidget {
     return Container(
       width: double.infinity,
       height: double.infinity,
-      color: const Color(0xFF060A14),
+      color: const Color(0xFFF8FAFC),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -2685,27 +2928,29 @@ class _SplashView extends StatelessWidget {
                 width: 112,
                 height: 112,
                 decoration: BoxDecoration(
+                  color: Colors.white,
                   borderRadius: BorderRadius.circular(26),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
                   boxShadow: [
                     BoxShadow(
-                      color: const Color(0xFF38BDF8).withValues(alpha: 0.22),
-                      blurRadius: 32,
-                      spreadRadius: 2,
+                      color: Colors.black.withValues(alpha: 0.07),
+                      blurRadius: 24,
+                      offset: const Offset(0, 8),
                     ),
                   ],
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(26),
+                  borderRadius: BorderRadius.circular(25),
                   child: Image.asset(
                     'assets/images/app_icon.png',
                     fit: BoxFit.cover,
                     gaplessPlayback: true,
                     errorBuilder: (_, __, ___) => const ColoredBox(
-                      color: Color(0xFF1E293B),
+                      color: Colors.white,
                       child: Icon(
                         Icons.radar,
                         size: 56,
-                        color: Color(0xFF38BDF8),
+                        color: Color(0xFF0D9488),
                       ),
                     ),
                   ),
@@ -2719,7 +2964,7 @@ class _SplashView extends StatelessWidget {
                 fontSize: 26,
                 fontWeight: FontWeight.w700,
                 letterSpacing: 0.4,
-                color: Colors.white,
+                color: Color(0xFF0F172A),
               ),
             ),
             const SizedBox(height: 20),
@@ -2727,7 +2972,11 @@ class _SplashView extends StatelessWidget {
               width: 120,
               child: ClipRRect(
                 borderRadius: BorderRadius.all(Radius.circular(4)),
-                child: LinearProgressIndicator(minHeight: 2.5),
+                child: LinearProgressIndicator(
+                  minHeight: 2.5,
+                  color: Color(0xFF0D9488),
+                  backgroundColor: Color(0xFFE2E8F0),
+                ),
               ),
             ),
           ],
@@ -2789,16 +3038,16 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              _ShimmerBox(t: t, width: 16, height: 16, radius: 4),
+              _ShimmerBox(t: t, width: 24, height: 24, radius: 7),
               const SizedBox(width: 8),
               _ShimmerBox(t: t, width: 72, height: 10, radius: 5),
             ],
@@ -2807,9 +3056,9 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
             decoration: BoxDecoration(
-              color: const Color(0xFF0F172A),
+              color: const Color(0xFFF8FAFC),
               borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: const Color(0xFF334155)),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
             ),
             child: Row(
               children: [
@@ -2830,15 +3079,15 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
     required double valueWidth,
   }) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xFF1E293B),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF334155)),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
       child: Row(
         children: [
-          _ShimmerBox(t: t, width: 18, height: 18, radius: 6),
+          _ShimmerBox(t: t, width: 30, height: 30, radius: 9),
           const SizedBox(width: 10),
           Expanded(
             child: Column(
@@ -2857,7 +3106,6 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
 
   Widget _buildLocationCardSkeleton(double t) {
     return Card(
-      clipBehavior: Clip.antiAlias,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2879,27 +3127,27 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
                 width: double.infinity,
                 height: 240,
                 radius: 0,
-                baseColor: const Color(0xFF0F172A),
-                highlightColor: const Color(0xFF1E293B),
+                baseColor: const Color(0xFFF1F5F9),
+                highlightColor: const Color(0xFFF8FAFC),
               ),
               Icon(
                 Icons.map_outlined,
                 size: 44,
-                color: const Color(0xFF38BDF8).withValues(alpha: 0.25),
+                color: const Color(0xFF94A3B8).withValues(alpha: 0.35),
               ),
             ],
           ),
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
             child: _ShimmerBox(t: t, width: 96, height: 11, radius: 5),
           ),
           for (var i = 0; i < 4; i++)
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              padding: const EdgeInsets.fromLTRB(12, 5, 12, 5),
               child: Row(
                 children: [
-                  _ShimmerBox(t: t, width: 16, height: 16, radius: 8),
-                  const SizedBox(width: 14),
+                  _ShimmerBox(t: t, width: 15, height: 15, radius: 8),
+                  const SizedBox(width: 8),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2915,11 +3163,12 @@ class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 8),
                   _ShimmerBox(t: t, width: 40, height: 10, radius: 5),
                 ],
               ),
             ),
+          const SizedBox(height: 6),
         ],
       ),
     );
@@ -2939,8 +3188,8 @@ class _ShimmerBox extends StatelessWidget {
     required this.width,
     required this.height,
     this.radius = 6,
-    this.baseColor = const Color(0xFF283548),
-    this.highlightColor = const Color(0xFF3E506B),
+    this.baseColor = const Color(0xFFE2E8F0),
+    this.highlightColor = const Color(0xFFF1F5F9),
   });
 
   @override
@@ -2965,4 +3214,5 @@ class _ShimmerBox extends StatelessWidget {
     );
   }
 }
+
 
