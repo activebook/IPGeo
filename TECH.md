@@ -113,13 +113,112 @@ This document covers the technical architecture, data sources, consensus algorit
 
 ## 4. Consensus & Summarization Algorithms
 
-### Location Clustering (`LocationConsensus`)
+### Location Clustering v2: Text-First Grouping & Majority Pin (`LocationConsensus`, v1.0.9)
 
-- **Unicode-safe normalization**: Converts text to lowercase, folds Latin diacritics, preserves non-Latin Unicode scripts (`\p{L}\p{N}`), expands common abbreviations (`Saint` → `st`, `Mount` → `mt`, `Fort` → `ft`), and resolves ISO-2 country codes, country aliases, US state codes, and city aliases (`NYC`, `Washington DC`).
-- **Strict equality**: Uses exact normalized equality rather than substring checks to avoid false matches (e.g., `Virginia` vs `West Virginia`, `Niger` vs `Nigeria`).
-- **Specificity-first clustering**: Estimates are sorted by metadata specificity (city + region + full country name first) so cluster labels retain the richest canonical display name.
-- **Geographic spread & antimeridian handling**: `LocationGroup.anchorLatLng` computes an arithmetic latitude mean and circular vector mean for longitude (`atan2(sum(sin), sum(cos))`) so antimeridian clusters (±180°) stay accurate and respect the `100 km` `maxGroupSpreadKm` gate.
-- **Deterministic summary**: Equal-sized clusters and ASNs tie-break alphabetically; clusters are labeled `agree` (unanimous), `majority` (`> 50%`), `plurality` (top cluster without majority), or `tie` (top two clusters equal).
+> Replaces the v1.0.8 rule "all non-empty fields equal **and** within `100 km` of the group's mean". Motivation and UX: DESIGN §8. **Do not** introduce any list of known placeholder coordinates.
+
+#### Normalization upgrades
+- **Unicode-safe `normalize(raw)`** (unchanged): lowercase, Latin diacritic folding, non-Latin scripts preserved (`\p{L}\p{N}`), `Saint→st`, `Mount→mt`, `Fort→ft`.
+- **`normalizeCountry(raw)`** (unchanged): ISO-2 codes & country aliases.
+- **`normalizeRegion(raw, {String? country})`**:
+  1. Run `normalize(raw)`.
+  2. Strip unambiguous administrative wrappers **only when a non-empty stem remains**:
+     - Leading: `state of `, `province of `, `region of `, `community of `, `autonomous community of `, `city of `.
+     - Trailing: ` prefecture`, ` province`, ` municipality`, ` metropolis`, ` metropolitan city`, ` special city`, ` special administrative region`, ` sar`, ` autonomous region`.
+     (Examples: `Tokyo Prefecture` → `tokyo`, `Tokyo Metropolis` → `tokyo`, `Guangdong Province` → `guangdong`, `Beijing Municipality` → `beijing`, `State of California` → `california`.)
+  3. Expand country-scoped ISO-3166-2 region codes:
+     - `united states` (or empty country): existing `_usStateAliases`.
+     - `canada`: `_caProvinceAliases` (`ab`, `bc`, `mb`, `nb`, `nl`, `ns`, `nt`, `nu`, `on`, `pe`, `qc`, `sk`, `yt`).
+     - `australia`: `_auStateAliases` (`act`, `nsw`, `nt`, `qld`, `sa`, `tas`, `vic`, `wa`).
+- **`normalizeCity(raw)`**: existing `_cityAliases`, expanded with high-frequency canonical forms (`frankfurt am main` → `frankfurt`, `taipei city` → `taipei`, `ciudad de mexico` / `cdmx` → `mexico city`).
+- **Strict equality** (`areSimilar`): exact normalized equality, never substring (`Virginia`≠`West Virginia`, `Niger`≠`Nigeria`).
+- **Antimeridian-safe mean**: latitude arithmetic mean, longitude circular mean (`atan2(Σsin, Σcos)`).
+- `rank`, `summarize`, `confidence`, `hasConflict` keep their contracts and consume the new `anchorLatLng` (= majority pin) transparently.
+
+#### Constants (`LocationConsensus`)
+```dart
+static const double maxGroupSpreadKm = 100.0;   // weak-match & coarse proximity gate + latency slack (latency_verifier.dart:394)
+static const double kPinClusterRadiusKm = 25.0; // majority-pin vote radius AND Phase-2 variation merge radius
+static const double kConflictDistanceKm = 500.0; // unchanged
+```
+
+#### Estimate classes
+Let `c = normalizeCountry(country)`, `r = normalizeRegion(region, country: c)`, `t = normalizeCity(city)`.
+- **City-level**: `t` non-empty (`c` usually non-empty; if `c` is empty, it matches any country).
+- **Coarse**: `t` empty, `c` non-empty (region-only or country-only).
+- **Unnamed**: `c` empty and `t` empty. Attach to the nearest group whose pin is `≤ maxGroupSpreadKm`, else its own group (labelled with `displayLocation`).
+
+#### Text match (`static TextMatch textMatch(LocationGroup g, ProviderEstimate e)`, `enum TextMatch { strong, weak, none }`)
+For city-level `e` vs group `g` (using normalized fields):
+1. Countries both non-empty and different → `none`.
+2. Cities both non-empty and different → `none`.
+3. Regions both non-empty and different → `none`.
+4. Regions both non-empty and equal → **`strong`** (never distance-checked).
+5. Otherwise (at least one region empty, cities equal) → **`weak`**.
+
+Keep `isCompatible(g, e)` as a public wrapper (`strong` → `true`; `weak` → `true` if `e.latLng` or group coordinates are null, or nearest of `g.anchorLatLng` / any member's `p.latLng` is `≤ maxGroupSpreadKm`; else `false`).
+
+#### `group(valid)` 3-phase algorithm (pure, deterministic, re-run on every streaming snapshot)
+1. **Partition** `valid` into city-level, coarse, and unnamed estimates.
+2. **Sort city-level** by `_specificityScore` desc (region-bearing estimates first so region-less estimates arrive after the regions they could match), then `ProviderProfiles.weightOf` desc, then `providerName` A–Z.
+3. **Phase 1 — Name Identity Grouping** (city-level only). For each estimate `e`:
+   - If any existing group has `textMatch == strong` → join the first matching group (no distance check).
+   - Else collect groups with `textMatch == weak`:
+     - If `e.latLng == null` → join the heaviest candidate (`totalWeight` desc, provider count desc, creation order).
+     - Else join the candidate whose **current majority pin or any existing member coordinate** is nearest **and** `≤ maxGroupSpreadKm` (or null). If none qualifies → new group. (Preserves the `Springfield, IL` vs region-less `Springfield (MO coords)` split test while still merging region-less schemas like `ip.guide` when they share fallback coordinates with another member.)
+   - Else → new group.
+   - On join, fill empty `city/region/country` from `e` and prefer longer (> 3 chars) region/country display strings. Rebuild `displayLocation` from non-empty parts.
+4. **Phase 2 — Naming Variation Merge** (city-level groups). Repeat until convergence: merge two groups `A`, `B` when:
+   - Normalized `country` is non-empty and equal, **and**
+   - Both have non-null `anchorLatLng` (their Phase-1 majority pin) with `distanceKm(A.anchorLatLng!, B.anchorLatLng!) ≤ kPinClusterRadiusKm`, **and**
+   - **Either**:
+     - **Same city, different region naming**: normalized `city` is non-empty and equal (handles `London, England` ↔ `London, Greater London`, `Paris, Ile-de-France` ↔ `Paris, Paris`, `Frankfurt, Hesse` ↔ `Frankfurt, Hessen`, `Amsterdam, North Holland` ↔ `Amsterdam, Noord-Holland`), **or**
+     - **District vs city**: normalized `region` is non-empty and equal (handles `Shinjuku, Tokyo` ↔ `Tokyo, Tokyo`, `Manhattan, New York` ↔ `New York, New York`).
+   - Display label (`city/region/country/displayLocation`) comes from the higher-ranked group (`rank([A, B]).first`); providers are concatenated (higher-ranked first).
+   - Because Phase 2 runs *after* Phase 1, each group already has a clean majority pin free of fallback outliers.
+5. **Phase 3 — Unambiguous Coarse Absorption**. Rank Phase-2 groups with `rank`. For each coarse estimate `e` (sorted by `providerName` A–Z):
+   - Candidate city groups = ranked Phase-2 groups with equal `c`, filtered further to equal `r` when `e` has a non-empty `r` (if no city group matches `(c, r)`, fall back to all city groups with equal `c` only when `r` was empty — never absorb a region-specific coarse estimate into a different region!).
+   - If **exactly 1** candidate matches → absorb into it (no distance check; coarse coordinates are country/region centroids).
+   - Else if `> 1` candidates match and `e.latLng != null` → absorb into the nearest candidate **only if** `distanceKm(e.latLng!, candidate.anchorLatLng!) ≤ maxGroupSpreadKm`.
+   - Else (0 candidates, or multiple competing cities with no region/proximity match) → join an existing coarse group with equal `(c, r)`, or create a new coarse group.
+   - Absorbed coarse members are stored with `isCoarse: true`. They count toward `providers.length` and `totalWeight`, and **never vote** in the majority pin.
+6. **Unnamed** estimates per the class rule above.
+7. `rank(groups)` then assign `originIndex = i` (unchanged).
+
+#### Unweighted Majority Pin (`LocationGroup.anchorLatLng`, replaces the plain mean in `geo_models.dart`)
+Backed by a pure testable static helper on `LocationConsensus`:
+```dart
+class PinVote {
+  final LatLng? pin;
+  final Set<int> pinMemberIdx;
+  const PinVote({required this.pin, required this.pinMemberIdx});
+}
+
+static PinVote majorityPin(List<ProviderEstimate> members);
+```
+1. **Voters**: indices of `members` with `latLng != null && !isCoarse`. If empty, fall back to coarse members with `latLng != null` (return their antimeridian-safe mean and their indices). If none → `PinVote(pin: null, pinMemberIdx: {})`.
+2. For each voter `i`, compute neighborhood `support(i)` = all voters `j` with `distanceKm(latLng[i], latLng[j]) ≤ kPinClusterRadiusKm` (includes `i`).
+3. **Choose winning seed `i`** — **NEVER use `ProviderProfiles.weightOf`** (high-trust providers frequently carry placeholder coordinates). Maximize in strict order:
+   1. **Raw voter count**: `support(i).length` (higher wins).
+   2. **Coordinate precision**: max across `j ∈ support(i)` of `_coordPrecision(members[j].latLng!)`, where `_coordPrecision` counts significant fractional decimal digits of `lat` + `lng` (strip trailing `'0'` after `'.'` on `double.toString()`, so `38.0, -97.0` → `0`, `37.7510, -97.8220` → `3 + 3 = 6`, `33.4484, -112.0740` → `4 + 3 = 7`).
+   3. **Deterministic tie-break**: lexicographically smallest `providerName` among `j ∈ support(i)` (lower string wins).
+4. `pinMemberIdx` = `support(winningSeed)`. `pin` = antimeridian-safe mean of `{members[j].latLng! | j ∈ pinMemberIdx}`.
+5. Expose on `LocationGroup`:
+   - `LatLng? get anchorLatLng` → `majorityPin(providers).pin`.
+   - `List<ProviderEstimate> get pinMembers` → `[for (final i in vote.pinMemberIdx) providers[i]]` (preserving original provider order).
+
+#### Model changes (`lib/models/geo_models.dart`)
+- `ProviderEstimate` gains `final bool isCoarse` (default `false`) plus `copyWith({bool? isCoarse})`. Set **only** by `LocationConsensus.group` in Phase 3 (on the copy stored in the group). Parsers never set it.
+- `LocationGroup` keeps its `const` constructor (used by existing tests like the empty-group `buildClusterMapOptions` test) and computes `anchorLatLng` / `pinMembers` on demand via `LocationConsensus.majorityPin(providers)` (provider count is `≤ 11`, so $O(n^2)$ is at most 121 Haversine calls — microseconds).
+
+#### UI changes (`lib/ui/widgets/cluster_map_card.dart`)
+- `buildClusterMapOptions` and `_fitCamera`: use `group.pinMembers.map((p) => p.latLng!)` instead of all providers' points (fall back to `group.anchorLatLng` if empty).
+- Inline and fullscreen `MarkerLayer`: plot markers **only for `group.pinMembers`**. The fullscreen legend still lists all `group.providers`.
+- **Provider rows: no visual changes.** Do **not** add any outlier or coarse hint text to provider rows.
+- Latency verification (`latency_verifier.dart`) is unchanged—it already reads `group.anchorLatLng`, which is now the unweighted majority pin.
+
+#### Deterministic summary (unchanged)
+Clusters are labelled `agree` (single cluster), `weighted majority`, `weighted plurality`, or `tie` (TECH "Trust-Weighted Location Consensus" §4).
 
 ### ASN & Owner Consensus (`IpGeoService.summarizeAsn`)
 
@@ -158,7 +257,7 @@ Motivation and UX: see DESIGN §7. Implementation contract:
 2. **`LocationGroup`** (`geo_models.dart`) gains:
    - `double get totalWeight` — sum of `ProviderProfiles.weightOf(p.providerName)`.
    - `ClusterVerdict verdict` (`unknown | verified | plausible | ruledOut | anycast`, default `unknown`) and `ProbeEvidence? evidence` (best probe city/country, `minRttMs`, distance km). Keep the class immutable — add `copyWith`.
-3. **`LocationConsensus.group(...)`**: clustering logic is **unchanged**; only the final sort changes to `rank(groups)`:
+3. **`LocationConsensus.group(...)`**: clustering follows **Location Clustering v2** (text-first + majority pin, above). The final sort is `rank(groups)`:
    1. non-`ruledOut` before `ruledOut`;
    2. `verified` before others;
    3. higher `totalWeight`;
@@ -233,6 +332,24 @@ Motivation and UX: see DESIGN §7. Implementation contract:
 - `LatencyVerifier` with `MockClient`: (a) Tokyo `7.7 ms` / Utah `158 ms` → Utah `ruledOut`, Tokyo `verified`, `ruledOutCount == 1`; (b) all `loss: 100` twice → `inconclusive` and the TCP retry body was sent; (c) two far-apart `< 10 ms` probes → `anycast`, nothing ruled out; (d) `429` → `rateLimited`; (e) polling exceeds budget → uses finished probes only / `failed` if none; (f) `422` triggers country-only retry.
 - Confidence: verified → high; unresolved conflict → low.
 - Widget: auto-verification shows `Verifying by latency…` then `Verified · Tokyo probe 7.7 ms · 1 cluster ruled out`; ruled-out card shows `Ruled out` badge and sorts last; high-trust provider row shows the verified glyph; no `CircularProgressIndicator` anywhere.
+
+### Required Tests: Clustering v2 (`test/ip_geo_test.dart`, new `group('Clustering v2 …')`)
+Existing grouping tests must stay green **unchanged** (Mountain View ISO/alias merge, `東京`, Springfield split, tie/majority/plurality, Fiji antimeridian, weighted Tokyo vs Utah). New cases:
+1. **Phoenix fallback (regression for the user's screenshot)**: `ipwho.is`, `ipapi.co`, `IPLocate.io`, `IPinfo.io` at `33.4484, -112.0740` + `IP.SB`, `GeoJS`, `ip.guide` at `37.7510, -97.8220`, all `Phoenix / Arizona (or AZ) / United States (or US)`. Expect: `groups.length == 1`, 7 providers, `anchorLatLng` within `1 km` of `33.4484, -112.0740`, `pinMembers.length == 4`, summary `'Phoenix, Arizona, United States (7/7 agree)'`.
+2. **Count beats weight**: same as (1). Assert the pin is **not** near Kansas even though the 3 outliers' summed trust weight is `9` vs `4`.
+3. **Unweighted pin tie-break (precision, NOT weight)**: 2 high-trust providers (`IP.SB`, `GeoJS`) at coarse `37.7510, -97.8220` (precision 6) vs 2 standard providers (`ipwho.is`, `IPinfo.io`) at `33.4484, -112.0740` (precision 7). Expect the Phoenix pin (`33.4484, -112.0740`) to win—proving trust weight is never used in pin voting.
+4. **Same city, different real regions stay split**: `Portland, Oregon, US` (`45.5152, -122.6784`) and `Portland, Maine, US` (`43.6591, -70.2568`) → 2 groups.
+5. **Same city, different region naming merges**: `London, England, UK` (`51.5074, -0.1278`) + `London, Greater London, UK` (`51.5072, -0.1276`) → 1 group. `Frankfurt am Main, Hesse, DE` + `Frankfurt, Hessen, DE` (`≤ 25 km`) → 1 group. `Tokyo, Tokyo Prefecture, JP` + `Tokyo, Tokyo Metropolis, JP` → 1 group (via `normalizeRegion` in Phase 1, even if coords differ!). Also test `ON`/`Ontario` (Canada) and `NSW`/`New South Wales` (Australia).
+6. **Weak match (region missing on one side)**: region-less `Springfield, US` with coords `≤ 100 km` from `Springfield, Illinois` → merged; region-less with null coords → merged into heaviest; (existing far-coords test → split).
+7. **District→city merge**: `Shinjuku, Tokyo, JP` (`35.6938, 139.7034`) + `Tokyo, Tokyo, JP` ×2 (`35.6895, 139.6917`) → 1 group, label `Tokyo, Tokyo, Japan`. `Yokohama, Kanagawa, JP` stays separate.
+8. **Unambiguous coarse absorption**:
+   - Single US city group (`Phoenix, AZ, US`) + country-only `United States` at `37.7510, -97.8220` → absorbed into Phoenix, `isCoarse == true`, pin stays in Phoenix, `providers.length` includes it.
+   - Two competing US city groups (`Phoenix, AZ, US` + `Ashburn, VA, US`) + country-only `United States` at `37.7510, -97.8220` (far from both) → stays in its own coarse group so it does not bias the within-country conflict.
+   - Country-only `Japan` with no JP city group → its own coarse group.
+9. **Widget**: render the Phoenix case. Expect exactly **one** `ClusterMapCard`, 7 provider rows with **no** coordinate-outlier hint text, and 4 `Marker` widgets (not 7) in the inline `MarkerLayer`.
+10. **Latency integration**: `LatencyVerifier` receives the merged Phoenix group (`MockClient` with a Phoenix probe at `8.9 ms`) → `verified`, nothing ruled out.
+
+Acceptance: `flutter analyze` → 0 issues; `flutter test` → all green; bump `pubspec.yaml` to `1.0.9+10` when releasing.
 
 ---
 

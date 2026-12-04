@@ -1,8 +1,7 @@
-import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../services/location_consensus.dart';
 import '../services/provider_profiles.dart';
 
 const String kAppPackageId = 'io.github.activebook.ipgeo';
@@ -113,6 +112,7 @@ class ProviderEstimate {
   final double? longitude;
   final int latencyMs;
   final String? error;
+  final bool isCoarse;
 
   const ProviderEstimate({
     required this.providerName,
@@ -128,7 +128,27 @@ class ProviderEstimate {
     this.longitude,
     required this.latencyMs,
     this.error,
+    this.isCoarse = false,
   });
+
+  ProviderEstimate copyWith({bool? isCoarse}) {
+    return ProviderEstimate(
+      providerName: providerName,
+      color: color,
+      ip: ip,
+      city: city,
+      region: region,
+      country: country,
+      asn: asn,
+      isp: isp,
+      timezone: timezone,
+      latitude: latitude,
+      longitude: longitude,
+      latencyMs: latencyMs,
+      error: error,
+      isCoarse: isCoarse ?? this.isCoarse,
+    );
+  }
 
   bool get hasValidCoords => isValidGeoCoordinatePair(latitude, longitude);
 
@@ -204,27 +224,17 @@ class LocationGroup {
     );
   }
 
-  /// Circular longitude mean keeps antimeridian clusters (+/-180) centered correctly.
-  LatLng? get anchorLatLng {
-    final pts = providers.map((p) => p.latLng).whereType<LatLng>().toList();
-    if (pts.isEmpty) return null;
-    if (pts.length == 1) return pts.first;
+  /// Unweighted majority pin for this cluster.
+  LatLng? get anchorLatLng => LocationConsensus.majorityPin(providers).pin;
 
-    var latSum = 0.0;
-    var sinLngSum = 0.0;
-    var cosLngSum = 0.0;
-    for (final p in pts) {
-      latSum += p.latitude;
-      final rad = p.longitude * math.pi / 180.0;
-      sinLngSum += math.sin(rad);
-      cosLngSum += math.cos(rad);
-    }
-
-    final avgLat = latSum / pts.length;
-    final avgLng = (sinLngSum.abs() < 1e-12 && cosLngSum.abs() < 1e-12)
-        ? pts.first.longitude
-        : math.atan2(sinLngSum, cosLngSum) * 180.0 / math.pi;
-    return LatLng(avgLat, avgLng);
+  /// Providers whose coordinates form the majority pin neighborhood, in original order.
+  List<ProviderEstimate> get pinMembers {
+    final vote = LocationConsensus.majorityPin(providers);
+    if (vote.pinMemberIdx.isEmpty) return const [];
+    return [
+      for (var i = 0; i < providers.length; i++)
+        if (vote.pinMemberIdx.contains(i)) providers[i],
+    ];
   }
 }
 

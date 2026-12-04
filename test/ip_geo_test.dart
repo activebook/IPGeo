@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ip_geo_triangulator/main.dart';
+import 'package:latlong2/latlong.dart';
 
 final Uint8List _kTransparentTilePng = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -2316,6 +2317,828 @@ void main() {
         find.text('Latency check inconclusive (ping blocked)'),
         findsOneWidget,
       );
+    });
+  });
+
+  group('Clustering v2: text-first grouping & majority pin', () {
+    List<ProviderEstimate> phoenixEstimates() => [
+          _estimate(
+            providerName: 'ipwho.is',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'Arizona',
+            country: 'United States',
+            latitude: 33.4484,
+            longitude: -112.0740,
+          ),
+          _estimate(
+            providerName: 'ipapi.co',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'Arizona',
+            country: 'United States',
+            latitude: 33.4484,
+            longitude: -112.0740,
+          ),
+          _estimate(
+            providerName: 'IPLocate.io',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'Arizona',
+            country: 'United States',
+            latitude: 33.4484,
+            longitude: -112.0740,
+          ),
+          _estimate(
+            providerName: 'IPinfo.io',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'AZ',
+            country: 'US',
+            latitude: 33.4484,
+            longitude: -112.0740,
+          ),
+          _estimate(
+            providerName: 'IP.SB',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'Arizona',
+            country: 'United States',
+            latitude: 37.7510,
+            longitude: -97.8220,
+          ),
+          _estimate(
+            providerName: 'GeoJS',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: 'AZ',
+            country: 'US',
+            latitude: 37.7510,
+            longitude: -97.8220,
+          ),
+          _estimate(
+            providerName: 'ip.guide',
+            ip: '198.51.100.42',
+            city: 'Phoenix',
+            region: null,
+            country: 'United States',
+            latitude: 37.7510,
+            longitude: -97.8220,
+          ),
+        ];
+
+    test('1. Phoenix fallback: merges all 7 matching names and sets majority pin in Phoenix', () {
+      final groups = LocationConsensus.group(phoenixEstimates());
+      expect(groups.length, 1);
+      final phoenix = groups.first;
+      expect(phoenix.providers.length, 7);
+      expect(phoenix.pinMembers.length, 4);
+      expect(
+        LocationConsensus.distanceKm(
+          phoenix.anchorLatLng!,
+          const LatLng(33.4484, -112.0740),
+        ),
+        lessThan(1.0),
+      );
+      expect(
+        LocationConsensus.summarize(groups, 7),
+        'Phoenix, Arizona, United States (7/7 agree)',
+      );
+    });
+
+    test('2. Count beats weight: 4 standard Phoenix pins outvote 3 high-trust Kansas outliers', () {
+      final groups = LocationConsensus.group(phoenixEstimates());
+      expect(groups.length, 1);
+      final pin = groups.first.anchorLatLng!;
+      expect(
+        LocationConsensus.distanceKm(pin, const LatLng(33.4484, -112.0740)),
+        lessThan(1.0),
+      );
+      expect(
+        LocationConsensus.distanceKm(pin, const LatLng(37.7510, -97.8220)),
+        greaterThan(1000.0),
+      );
+      expect(
+        groups.first.pinMembers.map((p) => p.providerName).toSet(),
+        {'ipwho.is', 'ipapi.co', 'IPLocate.io', 'IPinfo.io'},
+      );
+    });
+
+    test('3. Unweighted pin tie-break uses coordinate precision and providerName, never trust weight', () {
+      final tied = [
+        _estimate(
+          providerName: 'IP.SB',
+          city: 'Phoenix',
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+        _estimate(
+          providerName: 'GeoJS',
+          city: 'Phoenix',
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+        _estimate(
+          providerName: 'ipwho.is',
+          city: 'Phoenix',
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'IPinfo.io',
+          city: 'Phoenix',
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+      ];
+
+      final groups = LocationConsensus.group(tied);
+      expect(groups.length, 1);
+      expect(
+        LocationConsensus.distanceKm(
+          groups.first.anchorLatLng!,
+          const LatLng(33.4484, -112.0740),
+        ),
+        lessThan(1.0),
+      );
+      expect(
+        groups.first.pinMembers.map((p) => p.providerName).toSet(),
+        {'ipwho.is', 'IPinfo.io'},
+      );
+
+      // Direct majorityPin precision & lexicographical tie-break checks
+      final precVote = LocationConsensus.majorityPin([
+        _estimate(
+          providerName: 'GeoJS',
+          latitude: 38.0,
+          longitude: -97.0,
+        ),
+        _estimate(
+          providerName: 'ipwho.is',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+      ]);
+      expect(precVote.pin!.latitude, closeTo(37.7510, 1e-6));
+
+      final lexVote = LocationConsensus.majorityPin([
+        _estimate(
+          providerName: 'ZedProvider',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'AlphaProvider',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+      ]);
+      // Precision 7 (33.4484, -112.0740) beats 6, so tie precision first:
+      expect(lexVote.pin!.latitude, closeTo(33.4484, 1e-6));
+
+      final equalPrecLexVote = LocationConsensus.majorityPin([
+        _estimate(
+          providerName: 'ZedProvider',
+          latitude: 40.123,
+          longitude: -74.123,
+        ),
+        _estimate(
+          providerName: 'AlphaProvider',
+          latitude: 33.456,
+          longitude: -112.456,
+        ),
+      ]);
+      expect(equalPrecLexVote.pin!.latitude, closeTo(33.456, 1e-6));
+    });
+
+    test('4. Same city with different real regions stays split', () {
+      final groups = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Portland',
+          region: 'Oregon',
+          country: 'US',
+          latitude: 45.5152,
+          longitude: -122.6784,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Portland',
+          region: 'Maine',
+          country: 'US',
+          latitude: 43.6591,
+          longitude: -70.2568,
+        ),
+      ]);
+      expect(groups.length, 2);
+    });
+
+    test('5. Same city with different region naming merges and upgrades wrappers/aliases', () {
+      // Wrapper safety & ISO-3166-2 country-scoped aliases
+      expect(LocationConsensus.normalizeRegion('SAR'), 'sar');
+      expect(LocationConsensus.normalizeRegion('Hong Kong SAR'), 'hong kong');
+      expect(
+        LocationConsensus.normalizeRegion('State of California'),
+        'california',
+      );
+      expect(
+        LocationConsensus.normalizeRegion('Guangdong Province'),
+        'guangdong',
+      );
+      expect(
+        LocationConsensus.normalizeRegion('Beijing Municipality'),
+        'beijing',
+      );
+      expect(LocationConsensus.normalizeRegion('ON', country: 'Canada'), 'ontario');
+      expect(
+        LocationConsensus.normalizeRegion('NSW', country: 'Australia'),
+        'new south wales',
+      );
+      expect(
+        LocationConsensus.normalizeRegion('WA', country: 'AU'),
+        'western australia',
+      );
+      expect(
+        LocationConsensus.normalizeRegion('WA', country: 'US'),
+        'washington',
+      );
+      expect(LocationConsensus.normalizeCity('Frankfurt am Main'), 'frankfurt');
+      expect(LocationConsensus.normalizeCity('Taipei City'), 'taipei');
+      expect(
+        LocationConsensus.normalizeCity('Ciudad de México'),
+        'mexico city',
+      );
+      expect(LocationConsensus.normalizeCity('CDMX'), 'mexico city');
+
+      // textMatch safeguards
+      expect(
+        LocationConsensus.textMatch(
+          const LocationGroup(
+            city: '',
+            region: '',
+            country: '',
+            displayLocation: 'Unknown',
+            providers: [],
+          ),
+          _estimate(),
+        ),
+        TextMatch.none,
+      );
+      expect(
+        LocationConsensus.textMatch(
+          const LocationGroup(
+            city: 'Austin',
+            region: 'Texas',
+            country: 'United States',
+            displayLocation: 'Austin, Texas, United States',
+            providers: [],
+          ),
+          _estimate(region: 'Texas', country: 'United States'),
+        ),
+        TextMatch.weak,
+      );
+
+      final london = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'London',
+          region: 'England',
+          country: 'UK',
+          latitude: 51.5074,
+          longitude: -0.1278,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'London',
+          region: 'Greater London',
+          country: 'UK',
+          latitude: 51.5072,
+          longitude: -0.1276,
+        ),
+      ]);
+      expect(london.length, 1);
+      expect(london.first.providers.length, 2);
+
+      final frankfurt = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Frankfurt am Main',
+          region: 'Hesse',
+          country: 'DE',
+          latitude: 50.1109,
+          longitude: 8.6821,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Frankfurt',
+          region: 'Hessen',
+          country: 'DE',
+          latitude: 50.1155,
+          longitude: 8.6842,
+        ),
+      ]);
+      expect(frankfurt.length, 1);
+      expect(frankfurt.first.providers.length, 2);
+
+      // Phase 1 wrapper normalization merges even when coordinates differ
+      final tokyoWrappers = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Tokyo',
+          region: 'Tokyo Prefecture',
+          country: 'JP',
+          latitude: 35.6762,
+          longitude: 139.6503,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Tokyo',
+          region: 'Tokyo Metropolis',
+          country: 'JP',
+          latitude: 37.5,
+          longitude: 141.5,
+        ),
+      ]);
+      expect(tokyoWrappers.length, 1);
+      expect(tokyoWrappers.first.providers.length, 2);
+
+      final toronto = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Toronto',
+          region: 'ON',
+          country: 'CA',
+          latitude: 43.6532,
+          longitude: -79.3832,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Toronto',
+          region: 'Ontario',
+          country: 'Canada',
+          latitude: 43.6510,
+          longitude: -79.3470,
+        ),
+      ]);
+      expect(toronto.length, 1);
+      expect(toronto.first.region, 'Ontario');
+      expect(toronto.first.country, 'Canada');
+
+      final sydney = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Sydney',
+          region: 'NSW',
+          country: 'AU',
+          latitude: -33.8688,
+          longitude: 151.2093,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Sydney',
+          region: 'New South Wales',
+          country: 'Australia',
+          latitude: -33.8650,
+          longitude: 151.2094,
+        ),
+      ]);
+      expect(sydney.length, 1);
+      expect(sydney.first.region, 'New South Wales');
+      expect(sydney.first.country, 'Australia');
+    });
+
+    test('6. Weak match merges region-less within 100 km or null-coords into heaviest', () {
+      final closeWeak = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Springfield',
+          region: 'Illinois',
+          country: 'US',
+          latitude: 39.7817,
+          longitude: -89.6501,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Springfield',
+          region: null,
+          country: 'US',
+          latitude: 39.8500,
+          longitude: -89.6000,
+        ),
+      ]);
+      expect(closeWeak.length, 1);
+      expect(closeWeak.first.providers.length, 2);
+
+      final nullCoordsWeak = LocationConsensus.group([
+        _estimate(
+          providerName: 'GeoJS',
+          city: 'Springfield',
+          region: 'Illinois',
+          country: 'United States',
+          latitude: 39.7817,
+          longitude: -89.6501,
+        ),
+        _estimate(
+          providerName: 'ipwho.is',
+          city: 'Springfield',
+          region: 'Missouri',
+          country: 'United States',
+          latitude: 37.2090,
+          longitude: -93.2923,
+        ),
+        _estimate(
+          providerName: 'ip.guide',
+          city: 'Springfield',
+          region: null,
+          country: 'United States',
+          latitude: null,
+          longitude: null,
+        ),
+      ]);
+      expect(nullCoordsWeak.length, 2);
+      expect(
+        nullCoordsWeak
+            .firstWhere((g) => g.region == 'Illinois')
+            .providers
+            .length,
+        2,
+      );
+      expect(
+        nullCoordsWeak
+            .firstWhere((g) => g.region == 'Missouri')
+            .providers
+            .length,
+        1,
+      );
+    });
+
+    test('7. District-to-city merge merges Shinjuku into Tokyo while keeping Yokohama separate', () {
+      final groups = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Shinjuku',
+          region: 'Tokyo',
+          country: 'JP',
+          latitude: 35.6938,
+          longitude: 139.7034,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6895,
+          longitude: 139.6917,
+        ),
+        _estimate(
+          providerName: 'C',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'JP',
+          latitude: 35.6895,
+          longitude: 139.6917,
+        ),
+        _estimate(
+          providerName: 'D',
+          city: 'Yokohama',
+          region: 'Kanagawa',
+          country: 'JP',
+          latitude: 35.4437,
+          longitude: 139.6380,
+        ),
+      ]);
+
+      expect(groups.length, 2);
+      expect(groups.first.displayLocation, 'Tokyo, Tokyo, Japan');
+      expect(groups.first.providers.length, 3);
+      expect(groups[1].displayLocation, 'Yokohama, Kanagawa, JP');
+
+      // Consistent country-code upgrade when winner uses ISO-2 and loser has full name
+      final upgraded = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Shinjuku',
+          region: 'Tokyo',
+          country: 'Japan',
+          latitude: 35.6938,
+          longitude: 139.7034,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'JP',
+          latitude: 35.6895,
+          longitude: 139.6917,
+        ),
+        _estimate(
+          providerName: 'C',
+          city: 'Tokyo',
+          region: 'Tokyo',
+          country: 'JP',
+          latitude: 35.6895,
+          longitude: 139.6917,
+        ),
+      ]);
+      expect(upgraded.length, 1);
+      expect(upgraded.first.displayLocation, 'Tokyo, Tokyo, Japan');
+      expect(upgraded.first.country, 'Japan');
+    });
+
+    test('8. Unambiguous coarse absorption absorbs only when unambiguous and marks isCoarse', () {
+      // Single US city group absorbs country-only United States without shifting pin
+      final singleCityPlusCoarse = LocationConsensus.group([
+        _estimate(
+          providerName: 'ipwho.is',
+          city: 'Phoenix',
+          region: 'AZ',
+          country: 'US',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'ip.guide',
+          city: null,
+          region: null,
+          country: 'United States',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+      ]);
+      expect(singleCityPlusCoarse.length, 1);
+      final absorbedGroup = singleCityPlusCoarse.first;
+      expect(absorbedGroup.providers.length, 2);
+      expect(absorbedGroup.pinMembers.length, 1);
+      expect(
+        absorbedGroup.providers
+            .firstWhere((p) => p.providerName == 'ip.guide')
+            .isCoarse,
+        isTrue,
+      );
+      expect(
+        absorbedGroup.providers
+            .firstWhere((p) => p.providerName == 'ipwho.is')
+            .isCoarse,
+        isFalse,
+      );
+      expect(
+        LocationConsensus.distanceKm(
+          absorbedGroup.anchorLatLng!,
+          const LatLng(33.4484, -112.0740),
+        ),
+        lessThan(1.0),
+      );
+
+      // Two competing US city groups -> far country-only stays in its own coarse group
+      final competingCitiesPlusCoarse = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Phoenix',
+          region: 'AZ',
+          country: 'US',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Ashburn',
+          region: 'VA',
+          country: 'US',
+          latitude: 39.0438,
+          longitude: -77.4874,
+        ),
+        _estimate(
+          providerName: 'C',
+          city: null,
+          region: null,
+          country: 'United States',
+          latitude: 37.7510,
+          longitude: -97.8220,
+        ),
+      ]);
+      expect(competingCitiesPlusCoarse.length, 3);
+      final coarseOnly = competingCitiesPlusCoarse
+          .firstWhere((g) => g.city.isEmpty && g.country == 'United States');
+      expect(coarseOnly.providers.length, 1);
+      expect(coarseOnly.providers.first.isCoarse, isTrue);
+
+      // Region-specific coarse estimate absorbs into matching region even with competing cities,
+      // and never falls back to a different region
+      final competingWithRegions = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Phoenix',
+          region: 'AZ',
+          country: 'US',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Ashburn',
+          region: 'VA',
+          country: 'US',
+          latitude: 39.0438,
+          longitude: -77.4874,
+        ),
+        _estimate(
+          providerName: 'C',
+          city: null,
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 34.0489,
+          longitude: -111.0937,
+        ),
+        _estimate(
+          providerName: 'D',
+          city: null,
+          region: 'Texas',
+          country: 'United States',
+          latitude: 31.9686,
+          longitude: -99.9018,
+        ),
+      ]);
+      expect(competingWithRegions.length, 3);
+      expect(
+        competingWithRegions.firstWhere((g) => g.city == 'Phoenix').providers.length,
+        2,
+      );
+      expect(
+        competingWithRegions
+            .firstWhere((g) => g.city.isEmpty && g.region == 'Texas')
+            .providers
+            .first
+            .isCoarse,
+        isTrue,
+      );
+
+      // Country-only Japan with no JP city group -> its own coarse group
+      final japanOnly = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: null,
+          region: null,
+          country: 'Japan',
+          latitude: 35.68,
+          longitude: 139.76,
+        ),
+      ]);
+      expect(japanOnly.length, 1);
+      expect(japanOnly.first.displayLocation, 'Japan');
+      expect(japanOnly.first.providers.first.isCoarse, isTrue);
+      expect(japanOnly.first.pinMembers.length, 1);
+
+      // Unnamed estimate attaches within 100 km, else own group
+      final unnamed = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: 'Phoenix',
+          region: 'Arizona',
+          country: 'United States',
+          latitude: 33.4484,
+          longitude: -112.0740,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: null,
+          region: null,
+          country: null,
+          latitude: 33.4600,
+          longitude: -112.0800,
+        ),
+        _estimate(
+          providerName: 'C',
+          city: null,
+          region: null,
+          country: null,
+          latitude: 40.7128,
+          longitude: -74.0060,
+        ),
+      ]);
+      expect(unnamed.length, 2);
+      expect(
+        unnamed.firstWhere((g) => g.city == 'Phoenix').providers.length,
+        2,
+      );
+    });
+
+    testWidgets('9. Widget renders 1 ClusterMapCard, 7 ProviderRows with no outlier hints, and 4 map markers', (tester) async {
+      final ests = phoenixEstimates();
+      final groups = LocationConsensus.group(ests);
+      final settled = LookupResult(
+        queriedTarget: '198.51.100.42',
+        estimates: ests,
+        locationGroups: groups,
+        failedProviders: const [],
+        consensusSummary: LocationConsensus.summarize(groups, ests.length),
+        asnSummary: 'AS14315 · Test ASN',
+        detectedIp: '198.51.100.42',
+        isCustomLookup: true,
+        lookupSeq: 1,
+      );
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              settled.copyWith(lookupSeq: lookupSeq),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClusterMapCard), findsOneWidget);
+      expect(find.byType(ProviderRow), findsNWidgets(7));
+      expect(find.text('Providers (7)'), findsOneWidget);
+      expect(find.textContaining('outlier', findRichText: true), findsNothing);
+      expect(find.textContaining('coarse', findRichText: true), findsNothing);
+      expect(find.textContaining('fallback', findRichText: true), findsNothing);
+
+      final inlineMarkerLayer = tester.widget<MarkerLayer>(
+        find.descendant(
+          of: find.byType(ClusterMapCard),
+          matching: find.byType(MarkerLayer),
+        ),
+      );
+      expect(inlineMarkerLayer.markers.length, 4);
+
+      // Fullscreen map plots only the 4 pinMembers while its legend lists all 7 providers
+      final fullScreenBtn = find.byTooltip('Open interactive map');
+      await tester.ensureVisible(fullScreenBtn);
+      await tester.tap(fullScreenBtn);
+      await tester.pumpAndSettle();
+      expect(find.byType(FullScreenMapPage), findsOneWidget);
+
+      final fullScreenMarkers = tester.widget<MarkerLayer>(
+        find.descendant(
+          of: find.byType(FullScreenMapPage),
+          matching: find.byType(MarkerLayer),
+        ),
+      );
+      expect(fullScreenMarkers.markers.length, 4);
+      expect(
+        find.descendant(
+          of: find.byType(FullScreenMapPage),
+          matching: find.byType(Chip),
+        ),
+        findsNWidgets(7),
+      );
+    });
+
+    test('10. Latency integration verifies merged Phoenix majority pin without ruling it out', () async {
+      final groups = LocationConsensus.group(phoenixEstimates());
+      expect(groups.length, 1);
+
+      final client = MockClient((req) async {
+        if (req.method == 'POST') {
+          return http.Response(jsonEncode({'id': 'm-phx'}), 202);
+        }
+        return http.Response(
+          jsonEncode({
+            'id': 'm-phx',
+            'status': 'finished',
+            'results': [
+              {
+                'probe': {
+                  'city': 'Phoenix',
+                  'country': 'US',
+                  'latitude': 33.45,
+                  'longitude': -112.07,
+                },
+                'result': {
+                  'status': 'finished',
+                  'stats': {'min': 8.9, 'avg': 9.4, 'loss': 0},
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final res = await LatencyVerifier(
+        client: client,
+        pollInterval: const Duration(milliseconds: 5),
+      ).verify('198.51.100.42', groups);
+
+      expect(res.outcome, LatencyOutcome.verified);
+      expect(res.verdictsByGroupIndex[0], ClusterVerdict.verified);
+      expect(res.ruledOutCount, 0);
+      expect(res.bestEvidence?.city, 'Phoenix');
+      expect(res.bestEvidence?.minRttMs, 8.9);
     });
   });
 }

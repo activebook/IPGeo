@@ -1,9 +1,25 @@
+import 'dart:math' as math;
+
 import 'package:latlong2/latlong.dart';
 
 import '../models/geo_models.dart';
+import 'provider_profiles.dart';
+
+enum TextMatch { strong, weak, none }
+
+class PinVote {
+  final LatLng? pin;
+  final Set<int> pinMemberIdx;
+
+  const PinVote({
+    required this.pin,
+    required this.pinMemberIdx,
+  });
+}
 
 class LocationConsensus {
   static const double maxGroupSpreadKm = 100.0;
+  static const double kPinClusterRadiusKm = 25.0;
   static const double kConflictDistanceKm = 500.0;
   static const Distance _distance = Distance();
 
@@ -409,11 +425,63 @@ class LocationConsensus {
     'wy': 'wyoming',
   };
 
+  static const Map<String, String> _caProvinceAliases = {
+    'ab': 'alberta',
+    'bc': 'british columbia',
+    'mb': 'manitoba',
+    'nb': 'new brunswick',
+    'nl': 'newfoundland and labrador',
+    'ns': 'nova scotia',
+    'nt': 'northwest territories',
+    'nu': 'nunavut',
+    'on': 'ontario',
+    'pe': 'prince edward island',
+    'qc': 'quebec',
+    'sk': 'saskatchewan',
+    'yt': 'yukon',
+  };
+
+  static const Map<String, String> _auStateAliases = {
+    'act': 'australian capital territory',
+    'nsw': 'new south wales',
+    'nt': 'northern territory',
+    'qld': 'queensland',
+    'sa': 'south australia',
+    'tas': 'tasmania',
+    'vic': 'victoria',
+    'wa': 'western australia',
+  };
+
+  static const List<String> _leadingRegionWrappers = [
+    'autonomous community of ',
+    'community of ',
+    'province of ',
+    'region of ',
+    'state of ',
+    'city of ',
+  ];
+
+  static const List<String> _trailingRegionWrappers = [
+    ' special administrative region',
+    ' metropolitan city',
+    ' autonomous region',
+    ' special city',
+    ' municipality',
+    ' prefecture',
+    ' metropolis',
+    ' province',
+    ' sar',
+  ];
+
   static const Map<String, String> _cityAliases = {
     'new york city': 'new york',
     'nyc': 'new york',
     'washington d c': 'washington',
     'washington dc': 'washington',
+    'frankfurt am main': 'frankfurt',
+    'taipei city': 'taipei',
+    'ciudad de mexico': 'mexico city',
+    'cdmx': 'mexico city',
   };
 
   static String normalize(String raw) {
@@ -439,12 +507,37 @@ class LocationConsensus {
   }
 
   static String normalizeRegion(String raw, {String? country}) {
-    final n = normalize(raw);
+    var n = normalize(raw);
     if (n.isEmpty) return '';
-    if (country == null ||
-        country.isEmpty ||
-        normalizeCountry(country) == 'united states') {
+
+    for (final prefix in _leadingRegionWrappers) {
+      if (n.startsWith(prefix)) {
+        final stem = n.substring(prefix.length).trim();
+        if (stem.isNotEmpty) {
+          n = stem;
+          break;
+        }
+      }
+    }
+    for (final suffix in _trailingRegionWrappers) {
+      if (n.endsWith(suffix)) {
+        final stem = n.substring(0, n.length - suffix.length).trim();
+        if (stem.isNotEmpty) {
+          n = stem;
+          break;
+        }
+      }
+    }
+
+    final normCountry = country == null ? '' : normalizeCountry(country);
+    if (normCountry.isEmpty || normCountry == 'united states') {
       return _usStateAliases[n] ?? n;
+    }
+    if (normCountry == 'canada') {
+      return _caProvinceAliases[n] ?? n;
+    }
+    if (normCountry == 'australia') {
+      return _auStateAliases[n] ?? n;
     }
     return n;
   }
@@ -459,57 +552,203 @@ class LocationConsensus {
     return a == b;
   }
 
-  static bool isCompatible(LocationGroup g, ProviderEstimate est) {
+  static TextMatch textMatch(LocationGroup g, ProviderEstimate e) {
     final gCountry = normalizeCountry(g.country);
-    final eCountry = normalizeCountry(est.country ?? '');
+    final eCountry = normalizeCountry(e.country ?? '');
     if (gCountry.isNotEmpty &&
         eCountry.isNotEmpty &&
         !areSimilar(gCountry, eCountry)) {
-      return false;
+      return TextMatch.none;
     }
 
     final effectiveCountry = eCountry.isNotEmpty ? eCountry : gCountry;
     final gRegion = normalizeRegion(g.region, country: effectiveCountry);
-    final eRegion =
-        normalizeRegion(est.region ?? '', country: effectiveCountry);
+    final eRegion = normalizeRegion(e.region ?? '', country: effectiveCountry);
     if (gRegion.isNotEmpty &&
         eRegion.isNotEmpty &&
         !areSimilar(gRegion, eRegion)) {
-      return false;
+      return TextMatch.none;
     }
 
     final gCity = normalizeCity(g.city);
-    final eCity = normalizeCity(est.city ?? '');
+    final eCity = normalizeCity(e.city ?? '');
     if (gCity.isNotEmpty && eCity.isNotEmpty && !areSimilar(gCity, eCity)) {
-      return false;
+      return TextMatch.none;
     }
 
     final hasSharedField = (gCity.isNotEmpty && eCity.isNotEmpty) ||
         (gRegion.isNotEmpty && eRegion.isNotEmpty) ||
         (gCountry.isNotEmpty && eCountry.isNotEmpty);
     if (!hasSharedField) {
-      return false;
+      return TextMatch.none;
     }
 
-    final gAnchor = g.anchorLatLng;
+    if (gCity.isNotEmpty &&
+        eCity.isNotEmpty &&
+        gRegion.isNotEmpty &&
+        eRegion.isNotEmpty) {
+      return TextMatch.strong;
+    }
+    return TextMatch.weak;
+  }
+
+  static double? _minDistanceToGroupKm(LocationGroup g, LatLng pt) {
+    var best = double.infinity;
+    var found = false;
+    final anchor = g.anchorLatLng;
+    if (anchor != null) {
+      best = distanceKm(anchor, pt);
+      found = true;
+    }
+    for (final p in g.providers) {
+      final memberPt = p.latLng;
+      if (memberPt == null) continue;
+      final d = distanceKm(memberPt, pt);
+      if (d < best) best = d;
+      found = true;
+    }
+    return found ? best : null;
+  }
+
+  static bool isCompatible(LocationGroup g, ProviderEstimate est) {
+    final match = textMatch(g, est);
+    if (match == TextMatch.none) return false;
+    if (match == TextMatch.strong) return true;
+
     final eLatLng = est.latLng;
-    if (gAnchor != null && eLatLng != null) {
-      final km = _distance.as(LengthUnit.Kilometer, gAnchor, eLatLng);
-      if (km > maxGroupSpreadKm) {
-        return false;
+    if (eLatLng == null) return true;
+    final minDist = _minDistanceToGroupKm(g, eLatLng);
+    if (minDist == null) return true;
+    return minDist <= maxGroupSpreadKm;
+  }
+
+  static int _decimalDigits(double value) {
+    final s = value.toString();
+    if (s.contains('e') || s.contains('E')) {
+      final parts = s.toLowerCase().split('e');
+      final mantissa = parts[0];
+      final exp = int.tryParse(parts[1]) ?? 0;
+      final dotIdx = mantissa.indexOf('.');
+      final fracLen = dotIdx == -1
+          ? 0
+          : mantissa
+              .substring(dotIdx + 1)
+              .replaceFirst(RegExp(r'0+$'), '')
+              .length;
+      return exp < 0 ? fracLen + (-exp) : math.max(0, fracLen - exp);
+    }
+    final dot = s.indexOf('.');
+    if (dot == -1) return 0;
+    final frac = s.substring(dot + 1).replaceFirst(RegExp(r'0+$'), '');
+    return frac.length;
+  }
+
+  static int _coordPrecision(LatLng pt) {
+    return _decimalDigits(pt.latitude) + _decimalDigits(pt.longitude);
+  }
+
+  static LatLng? _circularMean(List<LatLng> pts) {
+    if (pts.isEmpty) return null;
+    if (pts.length == 1) return pts.first;
+
+    var latSum = 0.0;
+    var sinLngSum = 0.0;
+    var cosLngSum = 0.0;
+    for (final p in pts) {
+      latSum += p.latitude;
+      final rad = p.longitude * math.pi / 180.0;
+      sinLngSum += math.sin(rad);
+      cosLngSum += math.cos(rad);
+    }
+
+    final avgLat = latSum / pts.length;
+    final avgLng = (sinLngSum.abs() < 1e-12 && cosLngSum.abs() < 1e-12)
+        ? pts.first.longitude
+        : math.atan2(sinLngSum, cosLngSum) * 180.0 / math.pi;
+    return LatLng(avgLat, avgLng);
+  }
+
+  /// Unweighted majority pin within kPinClusterRadiusKm.
+  /// Never consults ProviderProfiles.weightOf.
+  static PinVote majorityPin(List<ProviderEstimate> members) {
+    final voters = <int>[
+      for (var i = 0; i < members.length; i++)
+        if (members[i].latLng != null && !members[i].isCoarse) i,
+    ];
+    if (voters.isEmpty) {
+      final coarseIndices = <int>[
+        for (var i = 0; i < members.length; i++)
+          if (members[i].latLng != null) i,
+      ];
+      if (coarseIndices.isEmpty) {
+        return const PinVote(pin: null, pinMemberIdx: {});
+      }
+      final pts = [for (final i in coarseIndices) members[i].latLng!];
+      return PinVote(
+        pin: _circularMean(pts),
+        pinMemberIdx: coarseIndices.toSet(),
+      );
+    }
+
+    Set<int>? bestSupport;
+    var bestCount = -1;
+    var bestPrecision = -1;
+    var bestMinName = '';
+
+    for (final seedIdx in voters) {
+      final seedPt = members[seedIdx].latLng!;
+      final support = <int>{seedIdx};
+      for (final otherIdx in voters) {
+        if (otherIdx == seedIdx) continue;
+        if (distanceKm(seedPt, members[otherIdx].latLng!) <=
+            kPinClusterRadiusKm) {
+          support.add(otherIdx);
+        }
+      }
+
+      final count = support.length;
+      var maxPrecision = 0;
+      var minName = members[seedIdx].providerName;
+      for (final idx in support) {
+        final prec = _coordPrecision(members[idx].latLng!);
+        if (prec > maxPrecision) maxPrecision = prec;
+        final name = members[idx].providerName;
+        if (name.compareTo(minName) < 0) minName = name;
+      }
+
+      final isBetter = bestSupport == null ||
+          count > bestCount ||
+          (count == bestCount &&
+              (maxPrecision > bestPrecision ||
+                  (maxPrecision == bestPrecision &&
+                      minName.compareTo(bestMinName) < 0)));
+      if (isBetter) {
+        bestSupport = support;
+        bestCount = count;
+        bestPrecision = maxPrecision;
+        bestMinName = minName;
       }
     }
 
-    return true;
+    final winningSet = bestSupport!;
+    final winningPts = [
+      for (var i = 0; i < members.length; i++)
+        if (winningSet.contains(i)) members[i].latLng!,
+    ];
+    return PinVote(
+      pin: _circularMean(winningPts),
+      pinMemberIdx: winningSet,
+    );
   }
 
   static int _specificityScore(ProviderEstimate est) {
     var score = 0;
-    if (normalizeCountry(est.country ?? '').isNotEmpty) score += 1;
-    if (normalizeRegion(est.region ?? '', country: est.country).isNotEmpty) {
-      score += 2;
+    final c = normalizeCountry(est.country ?? '');
+    if (c.isNotEmpty) score += 2;
+    if (normalizeRegion(est.region ?? '', country: c).isNotEmpty) {
+      score += 4;
     }
-    if (normalizeCity(est.city ?? '').isNotEmpty) score += 4;
+    if (normalizeCity(est.city ?? '').isNotEmpty) score += 8;
     if ((est.country?.trim().length ?? 0) > 3) score += 1;
     return score;
   }
@@ -593,61 +832,361 @@ class LocationConsensus {
     return ConsensusConfidence.medium;
   }
 
-  static List<LocationGroup> group(List<ProviderEstimate> valid) {
-    final sorted = [...valid]
-      ..sort((a, b) => _specificityScore(b).compareTo(_specificityScore(a)));
-    final groups = <LocationGroup>[];
+  static String _rebuildDisplay(
+    String city,
+    String region,
+    String country,
+    String fallback,
+  ) {
+    final parts = <String>[
+      if (city.isNotEmpty) city,
+      if (region.isNotEmpty) region,
+      if (country.isNotEmpty) country,
+    ];
+    return parts.isNotEmpty ? parts.join(', ') : fallback;
+  }
 
-    for (final est in sorted) {
-      var matchIdx = -1;
-      for (var i = 0; i < groups.length; i++) {
-        if (isCompatible(groups[i], est)) {
-          matchIdx = i;
+  static LocationGroup _appendToGroup(
+    LocationGroup group,
+    ProviderEstimate est, {
+    bool updateLabels = true,
+  }) {
+    if (!updateLabels) {
+      return group.copyWith(providers: [...group.providers, est]);
+    }
+    final estCity = (est.city ?? '').trim();
+    final estRegion = (est.region ?? '').trim();
+    final estCountry = (est.country ?? '').trim();
+
+    var nextCity = group.city;
+    var nextRegion = group.region;
+    var nextCountry = group.country;
+    if (nextCity.isEmpty && estCity.isNotEmpty && normalizeCity(estCity).isNotEmpty) {
+      nextCity = estCity;
+    }
+    if ((nextRegion.isEmpty && estRegion.isNotEmpty) ||
+        (nextRegion.length <= 3 && estRegion.length > 3)) {
+      nextRegion = estRegion;
+    }
+    if ((nextCountry.isEmpty && estCountry.isNotEmpty) ||
+        (nextCountry.length <= 3 && estCountry.length > 3)) {
+      nextCountry = estCountry;
+    }
+    final nextDisplay = _rebuildDisplay(
+      nextCity,
+      nextRegion,
+      nextCountry,
+      group.displayLocation,
+    );
+    return LocationGroup(
+      city: nextCity,
+      region: nextRegion,
+      country: nextCountry,
+      displayLocation: nextDisplay,
+      providers: [...group.providers, est],
+    );
+  }
+
+  static int _pickHeaviestCandidate(
+    List<LocationGroup> groups,
+    List<int> indices,
+  ) {
+    var bestIdx = indices.first;
+    for (final idx in indices.skip(1)) {
+      final cand = groups[idx];
+      final best = groups[bestIdx];
+      final wDiff = cand.totalWeight - best.totalWeight;
+      if (wDiff.abs() > 1e-9) {
+        if (wDiff > 0) bestIdx = idx;
+        continue;
+      }
+      if (cand.providers.length > best.providers.length) {
+        bestIdx = idx;
+      }
+    }
+    return bestIdx;
+  }
+
+  static List<LocationGroup> group(List<ProviderEstimate> valid) {
+    if (valid.isEmpty) return const [];
+
+    final cityEstimates = <ProviderEstimate>[];
+    final coarseEstimates = <ProviderEstimate>[];
+    final unnamedEstimates = <ProviderEstimate>[];
+
+    for (final est in valid) {
+      final c = normalizeCountry(est.country ?? '');
+      final t = normalizeCity(est.city ?? '');
+      if (t.isNotEmpty) {
+        cityEstimates.add(est);
+      } else if (c.isNotEmpty) {
+        coarseEstimates.add(est);
+      } else {
+        unnamedEstimates.add(est);
+      }
+    }
+
+    cityEstimates.sort((a, b) {
+      final specCmp = _specificityScore(b).compareTo(_specificityScore(a));
+      if (specCmp != 0) return specCmp;
+      final wDiff = ProviderProfiles.weightOf(b.providerName) -
+          ProviderProfiles.weightOf(a.providerName);
+      if (wDiff.abs() > 1e-9) return wDiff > 0 ? 1 : -1;
+      return a.providerName.compareTo(b.providerName);
+    });
+
+    // Phase 1: Name Identity Grouping (city-level only)
+    var cityGroups = <LocationGroup>[];
+    for (final est in cityEstimates) {
+      var strongIdx = -1;
+      final weakIndices = <int>[];
+
+      for (var i = 0; i < cityGroups.length; i++) {
+        final match = textMatch(cityGroups[i], est);
+        if (match == TextMatch.strong) {
+          strongIdx = i;
+          break;
+        }
+        if (match == TextMatch.weak) {
+          weakIndices.add(i);
+        }
+      }
+
+      if (strongIdx != -1) {
+        cityGroups[strongIdx] = _appendToGroup(cityGroups[strongIdx], est);
+        continue;
+      }
+
+      var weakTargetIdx = -1;
+      if (weakIndices.isNotEmpty) {
+        final estLatLng = est.latLng;
+        if (estLatLng == null) {
+          weakTargetIdx = _pickHeaviestCandidate(cityGroups, weakIndices);
+        } else {
+          var bestDist = double.infinity;
+          final nullAnchorWeak = <int>[];
+          for (final idx in weakIndices) {
+            final d = _minDistanceToGroupKm(cityGroups[idx], estLatLng);
+            if (d == null) {
+              nullAnchorWeak.add(idx);
+              continue;
+            }
+            if (d <= maxGroupSpreadKm && d < bestDist) {
+              bestDist = d;
+              weakTargetIdx = idx;
+            }
+          }
+          if (weakTargetIdx == -1 && nullAnchorWeak.isNotEmpty) {
+            weakTargetIdx = _pickHeaviestCandidate(cityGroups, nullAnchorWeak);
+          }
+        }
+      }
+
+      if (weakTargetIdx != -1) {
+        cityGroups[weakTargetIdx] =
+            _appendToGroup(cityGroups[weakTargetIdx], est);
+      } else {
+        final estCity = (est.city ?? '').trim();
+        final estRegion = (est.region ?? '').trim();
+        final estCountry = (est.country ?? '').trim();
+        cityGroups.add(
+          LocationGroup(
+            city: estCity,
+            region: estRegion,
+            country: estCountry,
+            displayLocation: _rebuildDisplay(
+              estCity,
+              estRegion,
+              estCountry,
+              est.displayLocation,
+            ),
+            providers: [est],
+          ),
+        );
+      }
+    }
+
+    // Phase 2: Naming Variation Merge (repeat until convergence)
+    var merged = true;
+    while (merged) {
+      merged = false;
+      cityGroups = rank(cityGroups);
+      for (var i = 0; i < cityGroups.length && !merged; i++) {
+        final a = cityGroups[i];
+        final aCountry = normalizeCountry(a.country);
+        final aAnchor = a.anchorLatLng;
+        if (aCountry.isEmpty || aAnchor == null) continue;
+        final aRegion = normalizeRegion(a.region, country: aCountry);
+        final aCity = normalizeCity(a.city);
+
+        for (var j = i + 1; j < cityGroups.length; j++) {
+          final b = cityGroups[j];
+          final bCountry = normalizeCountry(b.country);
+          final bAnchor = b.anchorLatLng;
+          if (bCountry.isEmpty || bAnchor == null) continue;
+          if (!areSimilar(aCountry, bCountry)) continue;
+          if (distanceKm(aAnchor, bAnchor) > kPinClusterRadiusKm) continue;
+
+          final bRegion = normalizeRegion(b.region, country: bCountry);
+          final bCity = normalizeCity(b.city);
+
+          final sameCity =
+              aCity.isNotEmpty && bCity.isNotEmpty && areSimilar(aCity, bCity);
+          final sameRegion = aRegion.isNotEmpty &&
+              bRegion.isNotEmpty &&
+              areSimilar(aRegion, bRegion);
+          if (!sameCity && !sameRegion) continue;
+
+          final pair = rank([a, b]);
+          final winner = pair[0];
+          final loser = pair[1];
+          var nextCountry = winner.country;
+          if ((nextCountry.isEmpty && loser.country.isNotEmpty) ||
+              (nextCountry.length <= 3 && loser.country.length > 3)) {
+            nextCountry = loser.country;
+          }
+          final nextDisplay = _rebuildDisplay(
+            winner.city,
+            winner.region,
+            nextCountry,
+            winner.displayLocation,
+          );
+          cityGroups[i] = LocationGroup(
+            city: winner.city,
+            region: winner.region,
+            country: nextCountry,
+            displayLocation: nextDisplay,
+            providers: [...winner.providers, ...loser.providers],
+          );
+          cityGroups.removeAt(j);
+          merged = true;
           break;
         }
       }
-      if (matchIdx != -1) {
-        final match = groups[matchIdx];
-        final updatedProviders = [...match.providers, est];
-        final estCity = est.city ?? '';
-        final estRegion = est.region ?? '';
-        final estCountry = est.country ?? '';
+    }
 
-        var nextCity = match.city;
-        var nextRegion = match.region;
-        var nextCountry = match.country;
-        if (nextCity.isEmpty && estCity.isNotEmpty) {
-          nextCity = estCity;
-        }
-        if ((nextRegion.isEmpty && estRegion.isNotEmpty) ||
-            (nextRegion.length <= 3 && estRegion.length > 3)) {
-          nextRegion = estRegion;
-        }
-        if ((nextCountry.isEmpty && estCountry.isNotEmpty) ||
-            (nextCountry.length <= 3 && estCountry.length > 3)) {
-          nextCountry = estCountry;
-        }
-        final parts = <String>[
-          if (nextCity.isNotEmpty) nextCity,
-          if (nextRegion.isNotEmpty) nextRegion,
-          if (nextCountry.isNotEmpty) nextCountry,
-        ];
-        final nextDisplay =
-            parts.isNotEmpty ? parts.join(', ') : match.displayLocation;
+    // Phase 3: Unambiguous Coarse Absorption
+    final rankedCityGroups = rank(cityGroups);
+    final coarseGroups = <LocationGroup>[];
+    coarseEstimates.sort((a, b) => a.providerName.compareTo(b.providerName));
 
-        groups[matchIdx] = LocationGroup(
-          city: nextCity,
-          region: nextRegion,
-          country: nextCountry,
-          displayLocation: nextDisplay,
-          providers: updatedProviders,
+    for (final est in coarseEstimates) {
+      final eCountry = normalizeCountry(est.country ?? '');
+      final eRegion = normalizeRegion(est.region ?? '', country: eCountry);
+      final coarseEst = est.copyWith(isCoarse: true);
+
+      final countryMatches = <int>[
+        for (var i = 0; i < rankedCityGroups.length; i++)
+          if (areSimilar(
+            normalizeCountry(rankedCityGroups[i].country),
+            eCountry,
+          ))
+            i,
+      ];
+
+      final candidates = eRegion.isNotEmpty
+          ? [
+              for (final idx in countryMatches)
+                if (areSimilar(
+                  normalizeRegion(
+                    rankedCityGroups[idx].region,
+                    country: eCountry,
+                  ),
+                  eRegion,
+                ))
+                  idx,
+            ]
+          : countryMatches;
+
+      var absorbedIdx = -1;
+      if (candidates.length == 1) {
+        absorbedIdx = candidates.first;
+      } else if (candidates.length > 1 && coarseEst.latLng != null) {
+        var bestDist = double.infinity;
+        for (final idx in candidates) {
+          final anchor = rankedCityGroups[idx].anchorLatLng;
+          if (anchor == null) continue;
+          final d = distanceKm(coarseEst.latLng!, anchor);
+          if (d <= maxGroupSpreadKm && d < bestDist) {
+            bestDist = d;
+            absorbedIdx = idx;
+          }
+        }
+      }
+
+      if (absorbedIdx != -1) {
+        rankedCityGroups[absorbedIdx] = _appendToGroup(
+          rankedCityGroups[absorbedIdx],
+          coarseEst,
+          updateLabels: false,
         );
       } else {
-        groups.add(
+        var coarseMatchIdx = -1;
+        for (var i = 0; i < coarseGroups.length; i++) {
+          final g = coarseGroups[i];
+          final gCountry = normalizeCountry(g.country);
+          if (!areSimilar(gCountry, eCountry)) continue;
+          final gRegion = normalizeRegion(g.region, country: eCountry);
+          if (gRegion == eRegion) {
+            coarseMatchIdx = i;
+            break;
+          }
+        }
+        if (coarseMatchIdx != -1) {
+          coarseGroups[coarseMatchIdx] =
+              _appendToGroup(coarseGroups[coarseMatchIdx], coarseEst);
+        } else {
+          final estRegion = (est.region ?? '').trim();
+          final estCountry = (est.country ?? '').trim();
+          coarseGroups.add(
+            LocationGroup(
+              city: '',
+              region: estRegion,
+              country: estCountry,
+              displayLocation: _rebuildDisplay(
+                '',
+                estRegion,
+                estCountry,
+                est.displayLocation,
+              ),
+              providers: [coarseEst],
+            ),
+          );
+        }
+      }
+    }
+
+    // Unnamed estimates: attach to nearest group within <= maxGroupSpreadKm, else own group
+    final allGroups = rank([...rankedCityGroups, ...coarseGroups]);
+    unnamedEstimates.sort((a, b) => a.providerName.compareTo(b.providerName));
+
+    for (final est in unnamedEstimates) {
+      var targetIdx = -1;
+      final estLatLng = est.latLng;
+      if (estLatLng != null) {
+        var bestDist = double.infinity;
+        for (var i = 0; i < allGroups.length; i++) {
+          final anchor = allGroups[i].anchorLatLng;
+          if (anchor == null) continue;
+          final d = distanceKm(anchor, estLatLng);
+          if (d <= maxGroupSpreadKm && d < bestDist) {
+            bestDist = d;
+            targetIdx = i;
+          }
+        }
+      }
+      if (targetIdx != -1) {
+        allGroups[targetIdx] = _appendToGroup(
+          allGroups[targetIdx],
+          est,
+          updateLabels: false,
+        );
+      } else {
+        allGroups.add(
           LocationGroup(
-            city: est.city ?? '',
-            region: est.region ?? '',
-            country: est.country ?? '',
+            city: (est.city ?? '').trim(),
+            region: (est.region ?? '').trim(),
+            country: (est.country ?? '').trim(),
             displayLocation: est.displayLocation,
             providers: [est],
           ),
@@ -655,7 +1194,7 @@ class LocationConsensus {
       }
     }
 
-    final ranked = rank(groups);
+    final ranked = rank(allGroups);
     return [
       for (var i = 0; i < ranked.length; i++)
         ranked[i].copyWith(originIndex: i),

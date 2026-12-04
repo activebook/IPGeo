@@ -80,7 +80,7 @@ Each active provider (`10` on Web, `11` on Android) is assigned a distinct color
   2. **Geo Consensus Card**: Shows the leading cluster and agreement ratio (e.g., `Council Bluffs, Iowa, United States (8/8 agree)`), updating smoothly as remaining providers settle. Ranking is trust-weighted, with a confidence dot and a latency-verification status row (see §7).
   3. **ASN & Owner Card**: Displays the consensus `AS<number> · <Owner>` pair when available.
 - **Location Cluster Cards**:
-  - One card per distinct geographic cluster, ordered by total trust weight, then provider count (ruled-out clusters always last; see §7.4).
+  - One card per distinct **place** (city · region · country, see §8 text-first clustering), ordered by total trust weight, then provider count (ruled-out clusters always last; see §7.4). The map pin is the **majority coordinate** of that place; outlier coordinates never split a place into two cards.
   - Map height adapts automatically (`260px` for a single cluster; `200px` when multiple clusters appear).
   - Floating light-frosted fullscreen button in the top-right corner opens a dedicated interactive pan/zoom map with provider legend chips at the bottom.
 
@@ -175,3 +175,49 @@ Each `ClusterMapCard` header gains an optional trailing badge (`20px` height, `1
 2. Conflict auto-triggers verification → `Verifying by latency…`.
 3. Probes: Tokyo `7.7 ms`, Utah `158 ms`. Utah cluster is outside the Tokyo probe's `≈ 770 km` radius → **Ruled out**. Tokyo cluster → **Verified · 7.7 ms**.
 4. Final headline keeps `Tokyo, Tokyo, Japan (4/9 · weighted majority)`, confidence **High**, status row `✓ Verified · Tokyo probe 7.7 ms · 1 cluster ruled out`.
+
+---
+
+## 8. Text-First Clustering & Majority Pin (v1.0.9)
+
+> Supersedes the coordinate-gated clustering used up to v1.0.8. Algorithm contract: TECH §4 "Location Clustering v2".
+
+### Problem
+Before v1.0.9, a provider only joined a cluster if its city, region, and country matched **and** its coordinates were within `100 km` of the cluster centre. Providers often return the **right place name** with **fallback coordinates** (for example, MaxMind's US country fallback `37.7510, -97.8220` in Kansas, ≈ `1,373 km` from Phoenix). In real lookups (`AS14315`), seven providers all named `Phoenix, Arizona, United States`, yet split into two cards with the exact same title—one `Verified` and one `Ruled out` because latency verification probed the Kansas fallback point.
+
+Hard-coding a list of placeholder coordinates does not scale across countries and databases.
+
+### Principle
+**Names decide *what* the place is; coordinates only decide *where to draw the pin*.**
+
+1. **Group by place name (`city`, `region`, `country`).** Normalized text is the primary identity of a cluster. Coordinates never split a full name match.
+2. **Pin by unweighted majority.** Inside each cluster, the coordinate agreed on by the **most providers** (within `25 km`) sets the map pin—pure provider count, never trust weights. Fallback points are outvoted automatically with zero hard-coded lists.
+3. **Keep the UI invisible and clean.** Outlier providers stay in the cluster, keep their vote and trust weight, and display their normal row with **no algorithmic hint text**. The map quietly fits and plots only the majority-pin members so an outlier coordinate never zooms the map out to a continent.
+
+### 8.1 Matching & Merge Rules
+Every provider answer is compared along the 3-level hierarchy `Country → Region → City`:
+
+| Situation | Example | Behaviour |
+| :--- | :--- | :--- |
+| **Different country** | `Detroit, US` vs `Windsor, CA` | **Never merge.** Country is a hard boundary. |
+| **Full name match** (`city` + `region` + `country`) | `Phoenix, AZ, US` vs `Phoenix, Arizona, United States` | **Always same card**, regardless of coordinate distance. |
+| **Same city, one/both regions missing** | `Mountain View, CA, US` vs `Mountain View, US` | Same card if pins are `≤ 100 km` apart (or coords missing). Distant homonyms (`Springfield, IL` vs region-less `Springfield` at MO coords) stay separate. |
+| **Same city, different region naming** | `London, England, UK` vs `London, Greater London, UK`; `Frankfurt, Hesse, DE` vs `Frankfurt, Hessen, DE`; `Paris, Ile-de-France, FR` vs `Paris, Paris, FR` | **Merged** when same country and the two majority pins are `≤ 25 km` apart. True homonyms (`Portland, Oregon` vs `Portland, Maine`, `4,000 km` apart) stay separate. |
+| **District vs city** (same region, different city) | `Shinjuku, Tokyo, JP` vs `Tokyo, Tokyo, JP` | **Merged** when same country, same non-empty region, and majority pins are `≤ 25 km` apart. |
+| **Coarse answer** (country or region only, no city) | `United States` alongside `Phoenix, AZ, US` | Absorbed into the matching city card **only when unambiguous** (unique matching city card in that country/region, or within `100 km` of a city card's pin). Its coordinates do not vote in the pin. If multiple competing cities exist in that country without a region or proximity match, it stays in its own coarse card so it never biases a within-country conflict. |
+
+### 8.2 Unweighted Majority Pin Vote
+- **Count only — never trust weights.** Trust weights measure who names the *right place*, not who has *precise coordinates*. High-trust providers frequently carry fallback coordinates (`IP.SB`, `GeoJS`, `ip.guide` all returned the Kansas point in the Phoenix case), so trust weight is excluded completely from pin selection—even on ties.
+- **Tie-breaker (equal voter count)**: higher coordinate precision (more significant decimal places in `lat` + `lng`), then deterministic alphabetical `providerName`.
+- **Final pin**: antimeridian-safe centre of the winning `25 km` neighborhood.
+
+### 8.3 Visual Behaviour
+- **Cluster map & camera**: both the inline map and fullscreen map fit bounds and plot markers using only the cluster's **majority-pin members**. Outlier coordinates are excluded from map bounds and markers so the map stays framed on the city. The fullscreen legend still lists all providers in the cluster.
+- **Provider rows**: unchanged—no extra hint or badge explaining coordinate outliers or coarse absorption. The algorithm works quietly behind the scenes.
+- **Headers, badges, confidence dot, and latency verification**: unchanged (§7). Because `LatencyVerifier` probes each cluster's majority pin, it automatically tests Phoenix instead of Kansas.
+
+### 8.4 Example Walkthrough (Phoenix, `AS14315`)
+1. Seven providers answer `Phoenix, Arizona, United States` (mixing `AZ`/`Arizona`, `US`/`United States`). Phase 1 merges all seven into **one card**, `Providers (7)`.
+2. Unweighted pin vote: `33.4484, -112.0740` (4 providers) beats `37.7510, -97.8220` (3 providers). The pin lands in downtown Phoenix.
+3. The map frames and plots the 4 Phoenix pins cleanly; all 7 providers remain listed in the card with their normal rows and trust glyphs.
+4. Headline: `Phoenix, Arizona, United States (7/7 agree)`, confidence **High**. No false conflict card, no spurious `Ruled out` badge, and manual `Verify by latency` probes Phoenix (`8.9 ms`).

@@ -9,15 +9,22 @@ import '../../models/geo_models.dart';
 import '../../services/provider_profiles.dart';
 import 'collapsible_section.dart';
 
+List<LatLng> _pinPoints(LocationGroup group) {
+  final memberPts = group.pinMembers
+      .map((p) => p.latLng)
+      .whereType<LatLng>()
+      .toList();
+  if (memberPts.isNotEmpty) return memberPts;
+  final anchor = group.anchorLatLng;
+  return anchor != null ? [anchor] : const [];
+}
+
 MapOptions buildClusterMapOptions(
   LocationGroup group, {
   bool interactive = true,
   VoidCallback? onMapReady,
 }) {
-  final points = group.providers
-      .map((p) => p.latLng)
-      .whereType<LatLng>()
-      .toList();
+  final points = _pinPoints(group);
   final flags = interactive
       ? (InteractiveFlag.all & ~InteractiveFlag.rotate)
       : (InteractiveFlag.pinchZoom | InteractiveFlag.doubleTapZoom);
@@ -137,9 +144,7 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
   late String _lastPointsSignature;
 
   String _computePointsSignature(LocationGroup group) {
-    return group.providers
-        .map((p) => p.latLng)
-        .whereType<LatLng>()
+    return _pinPoints(group)
         .map(
           (pt) =>
               '${pt.latitude.toStringAsFixed(4)},${pt.longitude.toStringAsFixed(4)}',
@@ -186,10 +191,7 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
 
   void _applyUpdatedCamera() {
     if (!_mapExpanded || !_mapReady) return;
-    final points = widget.group.providers
-        .map((p) => p.latLng)
-        .whereType<LatLng>()
-        .toList();
+    final points = _pinPoints(widget.group);
     if (points.isEmpty) return;
 
     try {
@@ -431,7 +433,7 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
                                   ),
                                   MarkerLayer(
                                     markers: [
-                                      for (final p in group.providers)
+                                      for (final p in group.pinMembers)
                                         if (p.latLng != null)
                                           Marker(
                                             point: p.latLng!,
@@ -443,6 +445,22 @@ class _ClusterMapCardState extends State<ClusterMapCard> {
                                               size: 26,
                                             ),
                                           ),
+                                      if (group.pinMembers.every(
+                                            (p) => p.latLng == null,
+                                          ) &&
+                                          group.anchorLatLng != null)
+                                        Marker(
+                                          point: group.anchorLatLng!,
+                                          width: 30,
+                                          height: 30,
+                                          child: Icon(
+                                            Icons.location_on,
+                                            color: group.providers.isNotEmpty
+                                                ? group.providers.first.color
+                                                : const Color(0xFF0D9488),
+                                            size: 26,
+                                          ),
+                                        ),
                                     ],
                                   ),
                                   buildEsriAttribution(),
@@ -520,6 +538,9 @@ class FullScreenMapPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final pinMembers = group.pinMembers;
+    final hasPinMemberPoints = pinMembers.any((p) => p.latLng != null);
+
     return AnnotatedRegion(
       value: kLightSystemUiOverlayStyle,
       child: Scaffold(
@@ -551,7 +572,7 @@ class FullScreenMapPage extends StatelessWidget {
                   buildEsriTileLayer(tileProvider: tileProvider),
                   MarkerLayer(
                     markers: [
-                      for (final p in group.providers)
+                      for (final p in pinMembers)
                         if (p.latLng != null)
                           Marker(
                             point: p.latLng!,
@@ -567,6 +588,19 @@ class FullScreenMapPage extends StatelessWidget {
                               ),
                             ),
                           ),
+                      if (!hasPinMemberPoints && group.anchorLatLng != null)
+                        Marker(
+                          point: group.anchorLatLng!,
+                          width: 34,
+                          height: 34,
+                          child: Icon(
+                            Icons.location_on,
+                            color: group.providers.isNotEmpty
+                                ? group.providers.first.color
+                                : const Color(0xFF0D9488),
+                            size: 30,
+                          ),
+                        ),
                     ],
                   ),
                   buildEsriAttribution(),
