@@ -15,12 +15,14 @@ import 'widgets/summary_cards.dart';
 
 class IpGeolocationHomePage extends StatefulWidget {
   final LookupFn? lookupFn;
+  final LookupStreamFn? lookupStreamFn;
   final Duration splashDuration;
   final TileProvider? tileProvider;
 
   const IpGeolocationHomePage({
     super.key,
     this.lookupFn,
+    this.lookupStreamFn,
     this.splashDuration = const Duration(milliseconds: 1100),
     this.tileProvider,
   });
@@ -44,6 +46,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   String? _selfIpv6;
   String? _activeTargetIp;
   http.Client? _activeClient;
+  StreamSubscription<LookupResult>? _lookupSub;
   int _lookupSeq = 0;
 
   @override
@@ -73,11 +76,17 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     }
   }
 
+  void _cancelActiveLookup() {
+    _lookupSub?.cancel();
+    _lookupSub = null;
+    _activeClient?.close();
+    _activeClient = null;
+  }
+
   @override
   void dispose() {
     _splashTimer?.cancel();
-    _activeClient?.close();
-    _activeClient = null;
+    _cancelActiveLookup();
     _ipController.dispose();
     super.dispose();
   }
@@ -102,34 +111,24 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
       }
     }
 
-    _activeClient?.close();
-    final requestClient = widget.lookupFn == null ? http.Client() : null;
-    _activeClient = requestClient;
+    _cancelActiveLookup();
     _activeTargetIp = ip;
-
     final reqSeq = ++_lookupSeq;
+
     setState(() {
       _inputError = null;
       _loading = true;
+      _result = null;
     });
 
-    try {
-      final res = widget.lookupFn != null
-          ? await widget.lookupFn!(
-              customIp: ip,
-              lookupSeq: reqSeq,
-              knownIpv4: _selfIpv4,
-              knownIpv6: _selfIpv6,
-            )
-          : await IpGeoService.lookup(
-              customIp: ip,
-              client: requestClient,
-              lookupSeq: reqSeq,
-              knownIpv4: _selfIpv4,
-              knownIpv6: _selfIpv6,
-            );
+    if (widget.lookupStreamFn == null && widget.lookupFn != null) {
+      final res = await widget.lookupFn!(
+        customIp: ip,
+        lookupSeq: reqSeq,
+        knownIpv4: _selfIpv4,
+        knownIpv6: _selfIpv6,
+      );
       if (!mounted || reqSeq != _lookupSeq) return;
-
       setState(() {
         if (ip.isEmpty) {
           _selfIpv4 = res.selfIpv4;
@@ -138,12 +137,69 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         _result = res;
         _loading = false;
       });
-    } finally {
+      return;
+    }
+
+    final requestClient = widget.lookupStreamFn == null ? http.Client() : null;
+    _activeClient = requestClient;
+
+    final stream = widget.lookupStreamFn != null
+        ? widget.lookupStreamFn!(
+            customIp: ip,
+            lookupSeq: reqSeq,
+            knownIpv4: _selfIpv4,
+            knownIpv6: _selfIpv6,
+          )
+        : IpGeoService.lookupStream(
+            customIp: ip,
+            client: requestClient,
+            lookupSeq: reqSeq,
+            knownIpv4: _selfIpv4,
+            knownIpv6: _selfIpv6,
+          );
+
+    final doneCompleter = Completer<void>();
+
+    void finishClient() {
       requestClient?.close();
       if (identical(_activeClient, requestClient)) {
         _activeClient = null;
       }
+      if (!doneCompleter.isCompleted) {
+        doneCompleter.complete();
+      }
     }
+
+    _lookupSub = stream.listen(
+      (res) {
+        if (!mounted || reqSeq != _lookupSeq) return;
+        setState(() {
+          if (ip.isEmpty) {
+            _selfIpv4 = res.selfIpv4;
+            _selfIpv6 = res.selfIpv6;
+          }
+          _result = res;
+          if (res.isComplete) {
+            _loading = false;
+          }
+        });
+      },
+      onError: (_) {
+        if (mounted && reqSeq == _lookupSeq) {
+          setState(() => _loading = false);
+        }
+        finishClient();
+      },
+      onDone: () {
+        if (mounted && reqSeq == _lookupSeq && _loading) {
+          setState(() => _loading = false);
+        }
+        finishClient();
+      },
+      cancelOnError: true,
+    );
+
+    return doneCompleter.future;
   }
 
   Future<void> _copyToClipboard(String text, String label) async {
@@ -175,6 +231,10 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   @override
   Widget build(BuildContext context) {
     final result = _result;
+    final showSkeleton = _loading &&
+        (result == null ||
+            (result.locationGroups.isEmpty && !result.isComplete));
+    final isStreaming = result != null && !result.isComplete && !showSkeleton;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: kLightSystemUiOverlayStyle,
@@ -250,9 +310,27 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                             ),
                                           ),
                                         ),
+                                        AnimatedSwitcher(
+                                          duration:
+                                              const Duration(milliseconds: 220),
+                                          child: isStreaming
+                                              ? _StreamingProgressPill(
+                                                  key: const ValueKey(
+                                                    'streaming-pill',
+                                                  ),
+                                                  completed:
+                                                      result.completedProviders,
+                                                  total: result.totalProviders,
+                                                )
+                                              : const SizedBox.shrink(
+                                                  key: ValueKey(
+                                                    'streaming-done',
+                                                  ),
+                                                ),
+                                        ),
                                         IconButton(
                                           visualDensity: VisualDensity.compact,
-                                          onPressed: _loading
+                                          onPressed: showSkeleton
                                               ? null
                                               : () => _runLookup(
                                                     customIp: _activeTargetIp,
@@ -287,12 +365,12 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                       _buildSearchBar(),
                                     ],
                                     const SizedBox(height: 14),
-                                    if (_loading || result == null)
+                                    if (showSkeleton)
                                       const SkeletonLoadingView(
                                         key: ValueKey('skeleton'),
                                       )
                                     else ...[
-                                      _buildMinimalSummary(result),
+                                      _buildMinimalSummary(result!),
                                       const SizedBox(height: 14),
                                       _buildLocationCards(result),
                                     ],
@@ -415,10 +493,9 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           selfIpv4: result.isCustomLookup ? null : effectiveSelfIpv4,
           selfIpv6: result.isCustomLookup ? null : effectiveSelfIpv6,
           isCustomLookup: result.isCustomLookup,
-          onSelectIp: _loading ? null : (ip) => _runLookup(customIp: ip),
+          onSelectIp: (ip) => _runLookup(customIp: ip),
           onCopy: (ip) => _copyToClipboard(ip, 'IP'),
-          onResetToSelf:
-              (_loading || !result.isCustomLookup) ? null : () => _runLookup(),
+          onResetToSelf: result.isCustomLookup ? () => _runLookup() : null,
         ),
         const SizedBox(height: 10),
         StatTile(
@@ -448,16 +525,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     );
   }
 
-  Widget _buildLocationCards(LookupResult? result) {
-    if (result == null) {
-      return const Card(
-        child: Padding(
-          padding: EdgeInsets.all(24),
-          child: Center(child: CircularProgressIndicator()),
-        ),
-      );
-    }
-
+  Widget _buildLocationCards(LookupResult result) {
     final locationGroups = result.locationGroups;
     final mapHeight = locationGroups.length == 1 ? 260.0 : 200.0;
 
@@ -477,14 +545,16 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             ),
           )
         else
-          for (final group in locationGroups) ...[
+          for (var i = 0; i < locationGroups.length; i++) ...[
             ClusterMapCard(
+              key: ValueKey('cluster:${result.lookupSeq}:$i'),
               lookupSeq: result.lookupSeq,
+              clusterIndex: i,
               detectedIp: result.detectedIp,
-              group: group,
+              group: locationGroups[i],
               mapHeight: mapHeight,
               tileProvider: widget.tileProvider,
-              onOpenFullScreen: () => _openFullScreenMap(group),
+              onOpenFullScreen: () => _openFullScreenMap(locationGroups[i]),
             ),
             const SizedBox(height: 12),
           ],
@@ -492,7 +562,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           Card(
             child: CollapsibleSection<ProviderEstimate>(
               key: ValueKey('unavailable:${result.lookupSeq}'),
-              initiallyExpanded: locationGroups.isEmpty,
+              initiallyExpanded: result.isComplete && locationGroups.isEmpty,
               leadingIcon: Icons.error_outline,
               leadingColor: const Color(0xFFDC2626),
               title: 'Unavailable (${result.failedProviders.length})',
@@ -508,6 +578,81 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _StreamingProgressPill extends StatefulWidget {
+  final int completed;
+  final int total;
+
+  const _StreamingProgressPill({
+    super.key,
+    required this.completed,
+    required this.total,
+  });
+
+  @override
+  State<_StreamingProgressPill> createState() => _StreamingProgressPillState();
+}
+
+class _StreamingProgressPillState extends State<_StreamingProgressPill>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseController;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.only(right: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0FDFA),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFCCFBF1)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FadeTransition(
+            opacity: Tween<double>(begin: 0.35, end: 1.0).animate(
+              _pulseController,
+            ),
+            child: Container(
+              width: 6,
+              height: 6,
+              decoration: const BoxDecoration(
+                color: Color(0xFF0D9488),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            '${widget.completed}/${widget.total}',
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Color(0xFF0F766E),
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

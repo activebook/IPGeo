@@ -8,6 +8,8 @@ const String kAppPackageId = 'io.github.activebook.ipgeo';
 const String kMapTileUrlTemplate =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}';
 
+const int kProviderCount = 10;
+
 const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
   statusBarColor: Color(0x00000000),
   statusBarIconBrightness: Brightness.dark,
@@ -17,6 +19,13 @@ const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
 );
 
 typedef LookupFn = Future<LookupResult> Function({
+  String? customIp,
+  int lookupSeq,
+  String? knownIpv4,
+  String? knownIpv6,
+});
+
+typedef LookupStreamFn = Stream<LookupResult> Function({
   String? customIp,
   int lookupSeq,
   String? knownIpv4,
@@ -141,6 +150,9 @@ class LookupResult {
   final String? selfIpv6;
   final bool isCustomLookup;
   final int lookupSeq;
+  final int completedProviders;
+  final int totalProviders;
+  final bool isComplete;
 
   const LookupResult({
     required this.queriedTarget,
@@ -155,5 +167,8 @@ class LookupResult {
     this.selfIpv6,
     this.isCustomLookup = false,
     this.lookupSeq = 0,
+    this.completedProviders = kProviderCount,
+    this.totalProviders = kProviderCount,
+    this.isComplete = true,
   });
 }

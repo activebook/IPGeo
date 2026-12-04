@@ -19,12 +19,14 @@ void main() {
 
 class IpGeolocationApp extends StatelessWidget {
   final LookupFn? lookupFn;
+  final LookupStreamFn? lookupStreamFn;
   final Duration splashDuration;
   final TileProvider? tileProvider;
 
   const IpGeolocationApp({
     super.key,
     this.lookupFn,
+    this.lookupStreamFn,
     this.splashDuration = const Duration(milliseconds: 1100),
     this.tileProvider,
   });
@@ -55,6 +57,7 @@ class IpGeolocationApp extends StatelessWidget {
       ),
       home: IpGeolocationHomePage(
         lookupFn: lookupFn,
+        lookupStreamFn: lookupStreamFn,
         splashDuration: splashDuration,
         tileProvider: tileProvider,
       ),

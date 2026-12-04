@@ -11,6 +11,7 @@ import 'collapsible_section.dart';
 MapOptions buildClusterMapOptions(
   LocationGroup group, {
   bool interactive = true,
+  VoidCallback? onMapReady,
 }) {
   final points = group.providers
       .map((p) => p.latLng)
@@ -26,6 +27,7 @@ MapOptions buildClusterMapOptions(
       initialCenter: const LatLng(0, 0),
       initialZoom: 2,
       interactionOptions: interactionOptions,
+      onMapReady: onMapReady,
     );
   }
 
@@ -34,6 +36,7 @@ MapOptions buildClusterMapOptions(
       initialCenter: points.first,
       initialZoom: 11,
       interactionOptions: interactionOptions,
+      onMapReady: onMapReady,
     );
   }
 
@@ -48,6 +51,7 @@ MapOptions buildClusterMapOptions(
       initialCenter: group.anchorLatLng ?? points.first,
       initialZoom: 10,
       interactionOptions: interactionOptions,
+      onMapReady: onMapReady,
     );
   }
 
@@ -59,6 +63,7 @@ MapOptions buildClusterMapOptions(
       initialCenter: points.first,
       initialZoom: 11,
       interactionOptions: interactionOptions,
+      onMapReady: onMapReady,
     );
   }
 
@@ -69,6 +74,7 @@ MapOptions buildClusterMapOptions(
       maxZoom: 12,
     ),
     interactionOptions: interactionOptions,
+    onMapReady: onMapReady,
   );
 }
 
@@ -97,8 +103,9 @@ RichAttributionWidget buildEsriAttribution() {
   );
 }
 
-class ClusterMapCard extends StatelessWidget {
+class ClusterMapCard extends StatefulWidget {
   final int lookupSeq;
+  final int clusterIndex;
   final String detectedIp;
   final LocationGroup group;
   final double mapHeight;
@@ -108,6 +115,7 @@ class ClusterMapCard extends StatelessWidget {
   const ClusterMapCard({
     super.key,
     required this.lookupSeq,
+    this.clusterIndex = 0,
     required this.detectedIp,
     required this.group,
     required this.mapHeight,
@@ -116,7 +124,97 @@ class ClusterMapCard extends StatelessWidget {
   });
 
   @override
+  State<ClusterMapCard> createState() => _ClusterMapCardState();
+}
+
+class _ClusterMapCardState extends State<ClusterMapCard> {
+  final MapController _mapController = MapController();
+  bool _mapReady = false;
+  bool _pendingCameraFit = false;
+  late String _lastPointsSignature;
+
+  String _computePointsSignature(LocationGroup group) {
+    return group.providers
+        .map((p) => p.latLng)
+        .whereType<LatLng>()
+        .map((pt) => '${pt.latitude.toStringAsFixed(4)},${pt.longitude.toStringAsFixed(4)}')
+        .join('|');
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _lastPointsSignature = _computePointsSignature(widget.group);
+  }
+
+  @override
+  void didUpdateWidget(covariant ClusterMapCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final newSig = _computePointsSignature(widget.group);
+    if (newSig != _lastPointsSignature) {
+      _lastPointsSignature = newSig;
+      if (_mapReady) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _applyUpdatedCamera();
+        });
+      } else {
+        _pendingCameraFit = true;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _mapController.dispose();
+    super.dispose();
+  }
+
+  void _applyUpdatedCamera() {
+    final points = widget.group.providers
+        .map((p) => p.latLng)
+        .whereType<LatLng>()
+        .toList();
+    if (points.isEmpty) return;
+
+    try {
+      if (points.length == 1) {
+        _mapController.move(points.first, 11);
+        return;
+      }
+
+      var minLng = points.first.longitude;
+      var maxLng = points.first.longitude;
+      for (final pt in points.skip(1)) {
+        minLng = math.min(minLng, pt.longitude);
+        maxLng = math.max(maxLng, pt.longitude);
+      }
+      if ((maxLng - minLng) > 180.0) {
+        _mapController.move(widget.group.anchorLatLng ?? points.first, 10);
+        return;
+      }
+
+      final bounds = LatLngBounds.fromPoints(points);
+      final hasSpan = (bounds.north - bounds.south).abs() > 1e-6 ||
+          (bounds.east - bounds.west).abs() > 1e-6;
+      if (!hasSpan) {
+        _mapController.move(points.first, 11);
+        return;
+      }
+
+      _mapController.fitCamera(
+        CameraFit.bounds(
+          bounds: bounds,
+          padding: const EdgeInsets.all(36),
+          maxZoom: 12,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final group = widget.group;
+
     return Card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -152,21 +250,29 @@ class ClusterMapCard extends StatelessWidget {
             ),
           ),
           SizedBox(
-            height: mapHeight,
+            height: widget.mapHeight,
             child: RepaintBoundary(
               child: ClipRect(
                 child: Stack(
                   children: [
                     FlutterMap(
                       key: ValueKey(
-                        '$lookupSeq:$detectedIp:${group.displayLocation}:${group.providers.map((p) => '${p.latitude!.toStringAsFixed(4)},${p.longitude!.toStringAsFixed(4)}').join('|')}',
+                        '${widget.lookupSeq}:${widget.detectedIp}:${widget.clusterIndex}',
                       ),
+                      mapController: _mapController,
                       options: buildClusterMapOptions(
                         group,
                         interactive: false,
+                        onMapReady: () {
+                          _mapReady = true;
+                          if (_pendingCameraFit) {
+                            _pendingCameraFit = false;
+                            _applyUpdatedCamera();
+                          }
+                        },
                       ),
                       children: [
-                        buildEsriTileLayer(tileProvider: tileProvider),
+                        buildEsriTileLayer(tileProvider: widget.tileProvider),
                         MarkerLayer(
                           markers: [
                             for (final p in group.providers)
@@ -205,7 +311,7 @@ class ClusterMapCard extends StatelessWidget {
                             color: Color(0xFF0F172A),
                           ),
                           tooltip: 'Open interactive map',
-                          onPressed: onOpenFullScreen,
+                          onPressed: widget.onOpenFullScreen,
                         ),
                       ),
                     ),
@@ -215,7 +321,9 @@ class ClusterMapCard extends StatelessWidget {
             ),
           ),
           CollapsibleSection<ProviderEstimate>(
-            key: ValueKey('providers:$lookupSeq:${group.displayLocation}'),
+            key: ValueKey(
+              'providers:${widget.lookupSeq}:${widget.detectedIp}:${widget.clusterIndex}',
+            ),
             initiallyExpanded: true,
             title: 'Providers (${group.providers.length})',
             items: group.providers,

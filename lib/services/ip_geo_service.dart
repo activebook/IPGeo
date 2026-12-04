@@ -9,9 +9,10 @@ import '../models/geo_models.dart';
 import 'location_consensus.dart';
 
 class IpGeoService {
-  static const _timeout = Duration(seconds: 7);
+  static const _timeout = Duration(seconds: 5);
   static const _ipv4DetectTimeout = Duration(seconds: 3);
   static const _ipv6DetectTimeout = Duration(milliseconds: 1200);
+  static const _defaultCoalesceWindow = Duration(milliseconds: 250);
 
   static Map<String, String> get _requestHeaders => {
         'Accept': 'application/json',
@@ -313,22 +314,39 @@ class IpGeoService {
     }
   }
 
-  static Future<LookupResult> lookup({
+  static Stream<LookupResult> lookupStream({
     String? customIp,
     http.Client? client,
     int lookupSeq = 0,
     String? knownIpv4,
     String? knownIpv6,
-  }) async {
+    Duration coalesceWindow = _defaultCoalesceWindow,
+  }) {
     final target = (customIp ?? '').trim();
     final ownsClient = client == null;
     final httpClient = client ?? http.Client();
 
-    try {
+    late final StreamController<LookupResult> controller;
+    var canceled = false;
+    Timer? coalesceTimer;
+
+    void closeResources() {
+      coalesceTimer?.cancel();
+      coalesceTimer = null;
+      if (ownsClient) {
+        httpClient.close();
+      }
+      if (!controller.isClosed) {
+        controller.close();
+      }
+    }
+
+    Future<void> run() async {
       // Fresh local lookups must not inherit stale known IPs across network changes.
       String? selfIpv4 = target.isNotEmpty ? knownIpv4 : null;
       String? selfIpv6 = target.isNotEmpty ? knownIpv6 : null;
       Future<String?>? ipv6BackgroundFuture;
+      var ipv6Done = true;
 
       if (target.isEmpty) {
         final ipv4Future = _detectIp(
@@ -342,9 +360,12 @@ class IpGeoService {
           timeout: _ipv6DetectTimeout,
         );
         selfIpv4 = await ipv4Future;
+        if (canceled || controller.isClosed) return;
         if (selfIpv4 == null || selfIpv4.isEmpty) {
           selfIpv6 = await ipv6Future;
+          if (canceled || controller.isClosed) return;
         } else {
+          ipv6Done = false;
           ipv6BackgroundFuture = ipv6Future;
         }
       }
@@ -353,80 +374,186 @@ class IpGeoService {
       final queryIp =
           target.isNotEmpty ? target : (selfIpv4 ?? selfIpv6 ?? '');
 
-      final providersFuture = Future.wait([
-        _fetchIpWhoIs(httpClient, queryIp),
-        _fetchGeoJs(httpClient, queryIp),
-        _fetchIpApiCo(httpClient, queryIp),
-        _fetchFreeIpApi(httpClient, queryIp),
-        _fetchIpSb(httpClient, queryIp),
-        _fetchIpInfo(httpClient, queryIp),
-        _fetchIp2Location(httpClient, queryIp),
-        _fetchIpLocate(httpClient, queryIp),
-        _fetchIpQuery(httpClient, queryIp),
-        _fetchIpGuide(httpClient, queryIp),
-      ]);
+      final fetchers = <Future<ProviderEstimate> Function(http.Client, String)>[
+        _fetchIpWhoIs,
+        _fetchGeoJs,
+        _fetchIpApiCo,
+        _fetchFreeIpApi,
+        _fetchIpSb,
+        _fetchIpInfo,
+        _fetchIp2Location,
+        _fetchIpLocate,
+        _fetchIpQuery,
+        _fetchIpGuide,
+      ];
 
-      late final List<ProviderEstimate> estimates;
-      if (ipv6BackgroundFuture != null) {
-        final pair = await Future.wait<Object?>([
-          providersFuture,
-          ipv6BackgroundFuture,
-        ]);
-        estimates = pair[0]! as List<ProviderEstimate>;
-        selfIpv6 = pair[1] as String?;
-      } else {
-        estimates = await providersFuture;
-      }
+      final totalProviders = fetchers.length;
+      final slots = List<ProviderEstimate?>.filled(totalProviders, null);
+      var settledCount = 0;
+      var emittedFirstValid = false;
 
-      final valid = estimates.where((e) => e.isSuccess).toList();
-      final failed = estimates.where((e) => !e.isSuccess).toList();
-      final locationGroups = LocationConsensus.group(valid);
-      final firstValid = valid.isNotEmpty ? valid.first : null;
+      LookupResult buildSnapshot({required bool isComplete}) {
+        final estimates = <ProviderEstimate>[
+          for (final est in slots)
+            if (est != null) est,
+        ];
+        final valid = estimates.where((e) => e.isSuccess).toList();
+        final failed = estimates.where((e) => !e.isSuccess).toList();
+        final locationGroups = LocationConsensus.group(valid);
+        final firstValid = valid.isNotEmpty ? valid.first : null;
 
-      if (target.isEmpty) {
-        final inferredIp = firstValid?.ip;
-        if (inferredIp != null && inferredIp.isNotEmpty) {
-          if (inferredIp.contains(':')) {
-            selfIpv6 ??= inferredIp;
-          } else {
-            selfIpv4 ??= inferredIp;
+        var effectiveV4 = selfIpv4;
+        var effectiveV6 = selfIpv6;
+        if (target.isEmpty) {
+          final inferredIp = firstValid?.ip;
+          if (inferredIp != null && inferredIp.isNotEmpty) {
+            if (inferredIp.contains(':')) {
+              effectiveV6 ??= inferredIp;
+            } else {
+              effectiveV4 ??= inferredIp;
+            }
           }
         }
+
+        final detectedIp = target.isNotEmpty
+            ? target
+            : (effectiveV4 ?? firstValid?.ip ?? effectiveV6 ?? 'Unavailable');
+
+        final dedupedIpv6 = (effectiveV6 != null &&
+                effectiveV6.isNotEmpty &&
+                effectiveV6 != detectedIp)
+            ? effectiveV6
+            : null;
+
+        final isExternalCustom =
+            target.isNotEmpty && target != effectiveV4 && target != effectiveV6;
+
+        return LookupResult(
+          queriedTarget: target.isEmpty ? 'My Public IP' : target,
+          estimates: estimates,
+          locationGroups: locationGroups,
+          failedProviders: failed,
+          consensusSummary:
+              LocationConsensus.summarize(locationGroups, valid.length),
+          asnSummary: summarizeAsn(valid.isNotEmpty ? valid : estimates),
+          detectedIp: detectedIp,
+          detectedIpv6: isExternalCustom ? null : dedupedIpv6,
+          selfIpv4: effectiveV4,
+          selfIpv6: effectiveV6,
+          isCustomLookup: isExternalCustom,
+          lookupSeq: lookupSeq,
+          completedProviders: settledCount,
+          totalProviders: totalProviders,
+          isComplete: isComplete,
+        );
       }
 
-      final detectedIp = target.isNotEmpty
-          ? target
-          : (selfIpv4 ?? firstValid?.ip ?? selfIpv6 ?? 'Unavailable');
+      void emitNow({required bool isComplete}) {
+        if (canceled || controller.isClosed) return;
+        controller.add(buildSnapshot(isComplete: isComplete));
+      }
 
-      final dedupedIpv6 =
-          (selfIpv6 != null && selfIpv6.isNotEmpty && selfIpv6 != detectedIp)
-              ? selfIpv6
-              : null;
+      void scheduleCoalesced() {
+        if (canceled || controller.isClosed) return;
+        final allProvidersDone = settledCount == totalProviders;
+        if (allProvidersDone) {
+          coalesceTimer?.cancel();
+          coalesceTimer = null;
+          emitNow(isComplete: true);
+          if (ipv6Done) {
+            closeResources();
+          }
+          return;
+        }
 
-      final isExternalCustom =
-          target.isNotEmpty && target != selfIpv4 && target != selfIpv6;
+        final hasAnyValid = slots.any((e) => e != null && e.isSuccess);
+        if (!emittedFirstValid && hasAnyValid) {
+          coalesceTimer?.cancel();
+          coalesceTimer = null;
+          emittedFirstValid = true;
+          emitNow(isComplete: false);
+          return;
+        }
 
-      return LookupResult(
-        queriedTarget: target.isEmpty ? 'My Public IP' : target,
-        estimates: estimates,
-        locationGroups: locationGroups,
-        failedProviders: failed,
-        consensusSummary:
-            LocationConsensus.summarize(locationGroups, valid.length),
-        asnSummary: summarizeAsn(valid.isNotEmpty ? valid : estimates),
-        detectedIp: detectedIp,
-        detectedIpv6: isExternalCustom ? null : dedupedIpv6,
-        selfIpv4: selfIpv4,
-        selfIpv6: selfIpv6,
-        isCustomLookup: isExternalCustom,
-        lookupSeq: lookupSeq,
-      );
-    } finally {
-      if (ownsClient) {
-        httpClient.close();
+        if (coalesceWindow <= Duration.zero) {
+          emitNow(isComplete: false);
+          return;
+        }
+
+        coalesceTimer ??= Timer(coalesceWindow, () {
+          coalesceTimer = null;
+          if (canceled || controller.isClosed) return;
+          final doneNow = settledCount == totalProviders;
+          emitNow(isComplete: doneNow);
+          if (doneNow && ipv6Done) {
+            closeResources();
+          }
+        });
+      }
+
+      if (ipv6BackgroundFuture != null) {
+        ipv6BackgroundFuture.then((v6) {
+          ipv6Done = true;
+          if (canceled || controller.isClosed) return;
+          if (v6 != null && v6.isNotEmpty) {
+            selfIpv6 = v6;
+            if (settledCount == totalProviders) {
+              emitNow(isComplete: true);
+              closeResources();
+              return;
+            }
+            if (emittedFirstValid) {
+              scheduleCoalesced();
+            }
+          } else if (settledCount == totalProviders) {
+            closeResources();
+          }
+        });
+      }
+
+      for (var i = 0; i < totalProviders; i++) {
+        final index = i;
+        fetchers[index](httpClient, queryIp).then((estimate) {
+          if (canceled || controller.isClosed) return;
+          slots[index] = estimate;
+          settledCount++;
+          scheduleCoalesced();
+        });
       }
     }
+
+    controller = StreamController<LookupResult>(
+      onListen: () {
+        unawaited(run());
+      },
+      onCancel: () {
+        canceled = true;
+        coalesceTimer?.cancel();
+        coalesceTimer = null;
+        if (ownsClient) {
+          httpClient.close();
+        }
+      },
+    );
+
+    return controller.stream;
   }
+
+  static Future<LookupResult> lookup({
+    String? customIp,
+    http.Client? client,
+    int lookupSeq = 0,
+    String? knownIpv4,
+    String? knownIpv6,
+  }) =>
+      lookupStream(
+        customIp: customIp,
+        client: client,
+        lookupSeq: lookupSeq,
+        knownIpv4: knownIpv4,
+        knownIpv6: knownIpv6,
+        coalesceWindow: Duration.zero,
+      ).last;
 
   static Future<ProviderEstimate> _fetchIpWhoIs(
     http.Client client,

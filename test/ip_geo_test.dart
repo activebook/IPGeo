@@ -1137,4 +1137,262 @@ void main() {
       expect(subtitleBox.height, greaterThan(18.0));
     });
   });
+
+  group('Progressive streaming lookupStream & UI stages', () {
+    test('IpGeoService.lookupStream emits immediately on first valid response, coalesces intermediate batches, and completes cleanly', () async {
+      final completers = <String, Completer<http.Response>>{};
+      Completer<http.Response> completerFor(String key) =>
+          completers.putIfAbsent(key, Completer<http.Response>.new);
+
+      final client = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.contains('api.ipify.org')) {
+          return http.Response(jsonEncode({'ip': '8.8.8.8'}), 200);
+        }
+        if (url.contains('api6.ipify.org')) {
+          return http.Response('unavailable', 500);
+        }
+        return completerFor(request.url.host).future;
+      });
+
+      final snapshots = <LookupResult>[];
+      final done = Completer<void>();
+      final sub = IpGeoService.lookupStream(
+        client: client,
+        coalesceWindow: const Duration(milliseconds: 80),
+      ).listen(snapshots.add, onDone: done.complete);
+
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(snapshots, isEmpty);
+
+      // Fail 1 provider first: no immediate valid emission yet
+      completerFor('api.ip2location.io').complete(http.Response('err', 500));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(snapshots, isEmpty);
+
+      // Complete 1st valid provider: must emit immediately without waiting for other 8!
+      completerFor('ipwho.is').complete(
+        http.Response(
+          jsonEncode({
+            'ip': '8.8.8.8',
+            'success': true,
+            'city': 'Mountain View',
+            'region': 'California',
+            'country': 'United States',
+            'connection': {'asn': 15169, 'org': 'Google LLC'},
+            'latitude': 37.3861,
+            'longitude': -122.0839,
+          }),
+          200,
+        ),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      expect(snapshots.length, 1);
+      expect(snapshots.first.isComplete, isFalse);
+      expect(snapshots.first.completedProviders, 2);
+      expect(snapshots.first.locationGroups.length, 1);
+      expect(snapshots.first.locationGroups.first.providers.length, 1);
+
+      // Resolve remaining 8 providers rapidly inside one burst
+      final validHosts = [
+        ('get.geojs.io', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country': 'United States', 'organization': 'AS15169 Google LLC', 'latitude': '37.3861', 'longitude': '-122.0839'}),
+        ('ipapi.co', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country_name': 'United States', 'asn': 'AS15169', 'org': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
+        ('freeipapi.com', {'ipAddress': '8.8.8.8', 'cityName': 'Mountain View', 'regionName': 'California', 'countryName': 'United States', 'asn': '15169', 'asnOrganization': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
+        ('api.ip.sb', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country': 'United States', 'asn': 15169, 'asn_organization': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
+        ('ipinfo.io', {'ip': '8.8.8.8', 'city': 'Mountain View', 'region': 'California', 'country': 'US', 'org': 'AS15169 Google LLC', 'loc': '37.3861,-122.0839'}),
+        ('iplocate.io', {'ip': '8.8.8.8', 'city': 'Mountain View', 'subdivision': 'California', 'country': 'United States', 'asn': 'AS15169', 'org': 'Google LLC', 'latitude': 37.3861, 'longitude': -122.0839}),
+        ('api.ipquery.io', {'ip': '8.8.8.8', 'location': {'city': 'Mountain View', 'state': 'California', 'country': 'United States', 'latitude': 37.3861, 'longitude': -122.0839}, 'isp': {'asn': 'AS15169', 'org': 'Google LLC'}}),
+        ('ip.guide', {'ip': '8.8.8.8', 'location': {'city': 'Mountain View', 'country': 'United States', 'latitude': 37.3861, 'longitude': -122.0839}, 'network': {'autonomous_system': {'asn': 15169, 'organization': 'Google LLC'}}}),
+      ];
+      for (final (host, body) in validHosts) {
+        completerFor(host).complete(http.Response(jsonEncode(body), 200));
+      }
+
+      await done.future;
+      await sub.cancel();
+
+      expect(snapshots.last.isComplete, isTrue);
+      expect(snapshots.last.completedProviders, 10);
+      expect(snapshots.last.totalProviders, 10);
+      expect(snapshots.last.locationGroups.first.providers.length, 9);
+      expect(snapshots.last.failedProviders.length, 1);
+    });
+
+    testWidgets('streams progressive snapshots smoothly, shows header pill until complete, and auto-expands Unavailable when all fail', (tester) async {
+      final controller = StreamController<LookupResult>();
+      addTearDown(controller.close);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupStreamFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) =>
+              controller.stream,
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('skeleton')), findsOneWidget);
+
+      // Failed-only partial update keeps skeleton visible without empty-state flash
+      controller.add(
+        LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [
+            _estimate(providerName: 'IP2Location.io', error: 'Request timed out'),
+          ],
+          locationGroups: const [],
+          failedProviders: [
+            _estimate(providerName: 'IP2Location.io', error: 'Request timed out'),
+          ],
+          consensusSummary: 'Unavailable',
+          detectedIp: '8.8.8.8',
+          lookupSeq: 1,
+          completedProviders: 1,
+          totalProviders: 10,
+          isComplete: false,
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const ValueKey('skeleton')), findsOneWidget);
+
+      // First valid provider leaves skeleton immediately and renders 2/10 pill + map
+      final p1 = _estimate(
+        providerName: 'GeoJS',
+        ip: '8.8.8.8',
+        city: 'Mountain View',
+        region: 'California',
+        country: 'United States',
+        asn: 'AS15169',
+        isp: 'Google LLC',
+        latitude: 37.3861,
+        longitude: -122.0839,
+      );
+      controller.add(
+        LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [p1],
+          locationGroups: [
+            LocationGroup(
+              city: 'Mountain View',
+              region: 'California',
+              country: 'United States',
+              displayLocation: 'Mountain View, California, United States',
+              providers: [p1],
+            ),
+          ],
+          failedProviders: [
+            _estimate(providerName: 'IP2Location.io', error: 'Request timed out'),
+          ],
+          consensusSummary: 'Mountain View, California, United States (1/1 agree)',
+          asnSummary: 'AS15169 · Google LLC',
+          detectedIp: '8.8.8.8',
+          lookupSeq: 1,
+          completedProviders: 2,
+          totalProviders: 10,
+          isComplete: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.byKey(const ValueKey('skeleton')), findsNothing);
+      expect(find.text('2/10'), findsOneWidget);
+      expect(find.text('Providers (1)'), findsOneWidget);
+      expect(find.text('Unavailable (1)'), findsOneWidget);
+      expect(find.text('Request timed out').hitTestable(), findsNothing);
+
+      // Settled snapshot completes stream and removes progress pill
+      final p2 = _estimate(
+        providerName: 'ipinfo.io',
+        ip: '8.8.8.8',
+        city: 'Mountain View',
+        region: 'California',
+        country: 'United States',
+        asn: 'AS15169',
+        isp: 'Google LLC',
+        latitude: 37.3900,
+        longitude: -122.0812,
+      );
+      controller.add(
+        LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [p1, p2],
+          locationGroups: [
+            LocationGroup(
+              city: 'Mountain View',
+              region: 'California',
+              country: 'United States',
+              displayLocation: 'Mountain View, California, United States',
+              providers: [p1, p2],
+            ),
+          ],
+          failedProviders: [
+            _estimate(providerName: 'IP2Location.io', error: 'Request timed out'),
+          ],
+          consensusSummary: 'Mountain View, California, United States (2/2 agree)',
+          asnSummary: 'AS15169 · Google LLC',
+          detectedIp: '8.8.8.8',
+          lookupSeq: 1,
+          completedProviders: 10,
+          totalProviders: 10,
+          isComplete: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Providers (2)'), findsOneWidget);
+      expect(find.text('2/10'), findsNothing);
+      expect(find.text('10/10'), findsNothing);
+    });
+
+    testWidgets('auto-expands Unavailable when streaming finishes with all providers failed', (tester) async {
+      final controller = StreamController<LookupResult>();
+      addTearDown(controller.close);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupStreamFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) =>
+              controller.stream,
+        ),
+      );
+      await tester.pump();
+
+      controller.add(
+        LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [
+            _estimate(providerName: 'ipwho.is', error: 'Request timed out'),
+          ],
+          locationGroups: const [],
+          failedProviders: [
+            _estimate(providerName: 'ipwho.is', error: 'Request timed out'),
+          ],
+          consensusSummary: 'Unavailable',
+          detectedIp: 'Unavailable',
+          lookupSeq: 1,
+          completedProviders: 10,
+          totalProviders: 10,
+          isComplete: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('skeleton')), findsNothing);
+      expect(find.text('No geolocation coordinates available.'), findsOneWidget);
+      expect(find.text('Unavailable (1)'), findsOneWidget);
+      expect(find.text('Request timed out').hitTestable(), findsOneWidget);
+    });
+  });
 }

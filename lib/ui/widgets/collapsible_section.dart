@@ -58,7 +58,11 @@ class _CollapsibleSectionState<T> extends State<CollapsibleSection<T>>
     if (oldWidget.initiallyExpanded != widget.initiallyExpanded &&
         _expanded != widget.initiallyExpanded) {
       _expanded = widget.initiallyExpanded;
-      _controller.value = _expanded ? 1.0 : 0.0;
+      if (_expanded) {
+        _controller.forward();
+      } else {
+        _controller.reverse();
+      }
     }
   }
 
