@@ -52,6 +52,16 @@
     <img src="icons/Icon-192.png" alt="IPGeo">
     <div class="title">IPGeo</div>
   </div>
+  <script>
+    window.addEventListener(
+      'flutter-first-frame',
+      function () {
+        var splash = document.getElementById('boot-splash');
+        if (splash) splash.remove();
+      },
+      { once: true }
+    );
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

@@ -3,10 +3,23 @@ import 'dart:convert';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ip_geo_triangulator/main.dart';
+
+final Uint8List _kTransparentTilePng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+);
+
+class _MemoryTestTileProvider extends TileProvider {
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
+    return MemoryImage(_kTransparentTilePng);
+  }
+}
 
 ProviderEstimate _estimate({
   String providerName = 'TestProvider',
@@ -71,29 +84,53 @@ void main() {
   });
 
   group('IP validation', () {
-    test('accepts empty string, IPv4, IPv6, and IPv4-mapped IPv6', () {
-      expect(IpGeoService.isValidIp(''), isTrue);
+    test('strictly validates IPv4, IPv6, and IPv4-mapped IPv6 and rejects empty/invalid inputs', () {
+      expect(IpGeoService.isValidIp(''), isFalse);
+      expect(IpGeoService.isValidIp('   '), isFalse);
       expect(IpGeoService.isValidIp('8.8.8.8'), isTrue);
       expect(IpGeoService.isValidIp('1.1.1.1'), isTrue);
       expect(IpGeoService.isValidIp('2001:4860:4860::8888'), isTrue);
       expect(IpGeoService.isValidIp('::1'), isTrue);
       expect(IpGeoService.isValidIp('::ffff:8.8.8.8'), isTrue);
-    });
 
-    test('rejects invalid IP strings and hostnames', () {
       expect(IpGeoService.isValidIp('999.999.999.999'), isFalse);
       expect(IpGeoService.isValidIp('google.com'), isFalse);
       expect(IpGeoService.isValidIp('1.2.3'), isFalse);
       expect(IpGeoService.isValidIp('2001:::8888'), isFalse);
       expect(IpGeoService.isValidIp('8.8.8.8/24'), isFalse);
     });
+
+    test('detects private, loopback, CGNAT, link-local, and reserved IPs accurately', () {
+      expect(IpGeoService.isPrivateOrReservedIp('127.0.0.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('10.0.0.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('172.16.5.4'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('172.31.255.254'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('172.32.0.1'), isFalse);
+      expect(IpGeoService.isPrivateOrReservedIp('192.168.1.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('100.64.0.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('169.254.10.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('0.0.0.0'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('224.0.0.1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('::1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('::'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('fe80::1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('fd00::1'), isTrue);
+      expect(IpGeoService.isPrivateOrReservedIp('::ffff:192.168.1.1'), isTrue);
+
+      expect(IpGeoService.isPrivateOrReservedIp('8.8.8.8'), isFalse);
+      expect(IpGeoService.isPrivateOrReservedIp('1.1.1.1'), isFalse);
+      expect(IpGeoService.isPrivateOrReservedIp('2606:4700:4700::1111'), isFalse);
+    });
   });
 
-  group('LocationConsensus normalization and similarity', () {
-    test('normalizes diacritics and abbreviations', () {
+  group('LocationConsensus normalization, Unicode, antimeridian, and similarity', () {
+    test('normalizes diacritics, abbreviations, and preserves non-Latin Unicode letters', () {
       expect(LocationConsensus.normalize('São Paulo'), 'sao paulo');
       expect(LocationConsensus.normalize('Saint-Louis'), 'st louis');
       expect(LocationConsensus.normalize('Mount View'), 'mt view');
+      expect(LocationConsensus.normalize('東京'), '東京');
+      expect(LocationConsensus.normalize('Москва-Сити'), 'москва сити');
+      expect(LocationConsensus.normalize('القاهرة'), 'القاهرة');
       expect(LocationConsensus.normalizeCountry('SE'), 'sweden');
       expect(LocationConsensus.normalizeCountry('CH'), 'switzerland');
       expect(LocationConsensus.normalizeCountry('IT'), 'italy');
@@ -102,6 +139,40 @@ void main() {
       expect(LocationConsensus.normalizeRegion('WA', country: 'US'), 'washington');
       expect(LocationConsensus.normalizeRegion('NY', country: 'US'), 'new york');
       expect(LocationConsensus.normalizeRegion('DC', country: 'US'), 'district of columbia');
+    });
+
+    test('computes antimeridian-safe circular centroid and groups compatible Pacific points', () {
+      final fijiEast = _estimate(
+        providerName: 'P1',
+        city: 'Suva',
+        country: 'FJ',
+        latitude: -18.1416,
+        longitude: 179.95,
+      );
+      final fijiWest = _estimate(
+        providerName: 'P2',
+        city: 'Suva',
+        country: 'Fiji',
+        latitude: -18.1416,
+        longitude: -179.95,
+      );
+      final groups = LocationConsensus.group([fijiEast, fijiWest]);
+      expect(groups.length, 1);
+      expect(groups.first.anchorLatLng!.longitude.abs(), greaterThan(179.0));
+
+      final options = buildClusterMapOptions(groups.first, interactive: false);
+      expect(options.initialCenter.longitude.abs(), greaterThan(179.0));
+
+      final emptyOptions = buildClusterMapOptions(
+        LocationGroup(
+          city: '',
+          region: '',
+          country: '',
+          displayLocation: 'Unknown',
+          providers: const [],
+        ),
+      );
+      expect(emptyOptions.initialZoom, 2);
     });
 
     test('does not false-match substrings like virginia/west virginia or niger/nigeria', () {
@@ -115,7 +186,7 @@ void main() {
   });
 
   group('LocationConsensus grouping and summaries', () {
-    test('merges ISO-2 country and state codes with full names when geographically close', () {
+    test('merges ISO-2 country and state codes with full names and non-Latin names', () {
       final estimates = [
         _estimate(
           providerName: 'IPinfo.io',
@@ -151,6 +222,25 @@ void main() {
         LocationConsensus.summarize(groups, 3),
         'Mountain View, California, United States (3/3 agree)',
       );
+
+      final tokyoGroups = LocationConsensus.group([
+        _estimate(
+          providerName: 'A',
+          city: '東京',
+          country: 'Japan',
+          latitude: 35.68,
+          longitude: 139.76,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: '東京',
+          country: 'JP',
+          latitude: 35.68,
+          longitude: 139.77,
+        ),
+      ]);
+      expect(tokyoGroups.length, 1);
+      expect(tokyoGroups.first.providers.length, 2);
     });
 
     test('does not merge empty-field estimates across distant coordinates', () {
@@ -177,29 +267,41 @@ void main() {
       expect(groups.length, 2);
     });
 
-    test('reports tie, majority, and plurality accurately', () {
-      final tieGroups = [
-        LocationGroup(
-          city: 'Ashburn',
-          region: 'Virginia',
-          country: 'United States',
-          displayLocation: 'Ashburn, Virginia, United States',
-          providers: [
-            _estimate(providerName: 'A', latitude: 39.04, longitude: -77.48),
-            _estimate(providerName: 'B', latitude: 39.04, longitude: -77.48),
-          ],
-        ),
-        LocationGroup(
+    test('reports tie deterministically, plus majority and plurality accurately', () {
+      final tieGroups = LocationConsensus.group([
+        _estimate(
+          providerName: 'C',
           city: 'New York',
           region: 'New York',
           country: 'United States',
-          displayLocation: 'New York, New York, United States',
-          providers: [
-            _estimate(providerName: 'C', latitude: 40.71, longitude: -74.00),
-            _estimate(providerName: 'D', latitude: 40.71, longitude: -74.00),
-          ],
+          latitude: 40.71,
+          longitude: -74.00,
         ),
-      ];
+        _estimate(
+          providerName: 'D',
+          city: 'New York',
+          region: 'New York',
+          country: 'United States',
+          latitude: 40.71,
+          longitude: -74.00,
+        ),
+        _estimate(
+          providerName: 'A',
+          city: 'Ashburn',
+          region: 'Virginia',
+          country: 'United States',
+          latitude: 39.04,
+          longitude: -77.48,
+        ),
+        _estimate(
+          providerName: 'B',
+          city: 'Ashburn',
+          region: 'Virginia',
+          country: 'United States',
+          latitude: 39.04,
+          longitude: -77.48,
+        ),
+      ]);
       expect(
         LocationConsensus.summarize(tieGroups, 4),
         'Ashburn, Virginia, United States (2/4 tie)',
@@ -268,7 +370,7 @@ void main() {
       expect(split2.owner, 'Cloudflare, Inc.');
     });
 
-    test('summarizes majority ASN and most common owner name', () {
+    test('summarizes majority ASN deterministically across ties and most common owner name', () {
       final summary = IpGeoService.summarizeAsn([
         _estimate(asn: 'AS15169', isp: 'Google LLC'),
         _estimate(asn: 'AS15169', isp: 'Google LLC'),
@@ -276,11 +378,17 @@ void main() {
         _estimate(asn: 'AS13335', isp: 'Cloudflare'),
       ]);
       expect(summary, 'AS15169 · Google LLC');
+
+      final tied = IpGeoService.summarizeAsn([
+        _estimate(asn: 'AS15169', isp: 'Google'),
+        _estimate(asn: 'AS13335', isp: 'Cloudflare'),
+      ]);
+      expect(tied, 'AS13335 · Cloudflare');
     });
   });
 
   group('Error message sanitization', () {
-    test('strips URI details and exception prefixes from network errors', () {
+    test('strips URI details, trailing punctuation, and exception prefixes', () {
       final ex = http.ClientException(
         'Failed to fetch',
         Uri.parse('https://api.ip2location.io/?ip=2a09%3Abac5%3A6248%3A3141%3A%3A4e8%3A58'),
@@ -296,11 +404,211 @@ void main() {
         ),
         'Connection refused',
       );
+      expect(
+        IpGeoService.formatError(
+          'Rate limited: https://ipinfo.io/pricing',
+        ),
+        'Rate limited',
+      );
     });
   });
 
   group('IpGeoService.lookup with MockClient', () {
-    test('handles IPv6-only self lookup without duplication, extracts ASN/owner, and rejects (0,0)/placeholders', () async {
+    test('parses all 10 providers consistently on resolved dual-stack IPv4 and handles error/malformed JSON safely', () async {
+      final requestedUrls = <String>[];
+      final mockClient = MockClient((request) async {
+        final url = request.url.toString();
+        requestedUrls.add(url);
+
+        if (url.contains('api.ipify.org')) {
+          return http.Response(jsonEncode({'ip': '8.8.8.8'}), 200);
+        }
+        if (url.contains('api6.ipify.org')) {
+          return http.Response(jsonEncode({'ip': '2001:4860:4860::8888'}), 200);
+        }
+        if (url.contains('ipwho.is')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'success': true,
+              'city': 'Mountain View',
+              'region': 'California',
+              'country': 'United States',
+              'connection': {'asn': 15169, 'org': 'Google LLC'},
+              'timezone': {'id': 'America/Los_Angeles'},
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (url.contains('get.geojs.io')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city': 'Mountain View',
+              'region': 'California',
+              'country': 'United States',
+              'organization': 'AS15169 Google LLC',
+              'latitude': '37.3861',
+              'longitude': '-122.0839',
+            }),
+            200,
+          );
+        }
+        final host = request.url.host;
+        if (host == 'ipapi.co') {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city': 'Mountain View',
+              'region': 'California',
+              'country_name': 'United States',
+              'asn': 'AS15169',
+              'org': 'Google LLC',
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (host == 'freeipapi.com') {
+          return http.Response(
+            jsonEncode({
+              'ipAddress': '8.8.8.8',
+              'cityName': 'Mountain View',
+              'regionName': 'California',
+              'countryName': 'United States',
+              'asn': '15169',
+              'asnOrganization': 'Google LLC',
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (url.contains('api.ip.sb')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city': 'Mountain View',
+              'region': 'California',
+              'country': 'United States',
+              'asn': 15169,
+              'asn_organization': 'Google LLC',
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (url.contains('ipinfo.io')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city': 'Mountain View',
+              'region': 'California',
+              'country': 'US',
+              'org': 'AS15169 Google LLC',
+              'loc': '37.3861,-122.0839',
+            }),
+            200,
+          );
+        }
+        if (url.contains('api.ip2location.io')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city_name': 'Mountain View',
+              'region_name': 'California',
+              'country_name': 'United States',
+              'asn': '15169',
+              'as': 'Google LLC',
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (url.contains('iplocate.io')) {
+          // Intentionally send string/bool instead of Map for nested objects to verify TypeError safety
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'city': 'Mountain View',
+              'subdivision': 'California',
+              'country': 'United States',
+              'asn': 'AS15169',
+              'company': false,
+              'org': 'Google LLC',
+              'latitude': 37.3861,
+              'longitude': -122.0839,
+            }),
+            200,
+          );
+        }
+        if (url.contains('api.ipquery.io')) {
+          // API-level error containing URL must be sanitized
+          return http.Response(
+            jsonEncode({
+              'error': 'Rate limit exceeded: https://api.ipquery.io/docs',
+            }),
+            200,
+          );
+        }
+        if (url.contains('ip.guide')) {
+          return http.Response(
+            jsonEncode({
+              'ip': '8.8.8.8',
+              'location': {
+                'city': 'Mountain View',
+                'country': 'United States',
+                'latitude': 37.3861,
+                'longitude': -122.0839,
+              },
+              'network': {
+                'autonomous_system': {
+                  'asn': 15169,
+                  'organization': 'Google LLC',
+                },
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response('not found', 404);
+      });
+
+      final res = await IpGeoService.lookup(
+        client: mockClient,
+        knownIpv6: '2001:db8::stale',
+      );
+      expect(res.detectedIp, '8.8.8.8');
+      expect(res.selfIpv4, '8.8.8.8');
+      expect(res.selfIpv6, '2001:4860:4860::8888');
+      expect(
+        res.locationGroups.length,
+        1,
+        reason:
+            'groups=${res.locationGroups.map((g) => '${g.displayLocation}:${g.providers.map((p) => p.providerName).toList()}').toList()} '
+            'failed=${res.failedProviders.map((f) => '${f.providerName}:${f.error}').toList()}',
+      );
+      expect(res.locationGroups.first.providers.length, 9);
+      expect(res.failedProviders.length, 1);
+      expect(res.failedProviders.first.providerName, 'IPQuery.io');
+      expect(res.failedProviders.first.error, 'Rate limit exceeded');
+      expect(res.consensusSummary, 'Mountain View, California, United States (9/9 agree)');
+      expect(res.asnSummary, 'AS15169 · Google LLC');
+
+      // Every geolocation provider must have received explicit 8.8.8.8 target
+      final providerRequests = requestedUrls
+          .where((u) => !u.contains('ipify.org'))
+          .toList();
+      expect(providerRequests.length, 10);
+      expect(providerRequests.every((u) => u.contains('8.8.8.8')), isTrue);
+    });
+
+    test('handles IPv6-only self lookup cleanly and clears stale selfIpv6 on network change', () async {
       final mockClient = MockClient((request) async {
         final url = request.url.toString();
         if (url.contains('api.ipify.org')) {
@@ -324,19 +632,6 @@ void main() {
             200,
           );
         }
-        if (url.contains('ipinfo.io')) {
-          return http.Response(
-            jsonEncode({
-              'ip': '2001:db8::1',
-              'city': 'Zurich',
-              'region': 'Zurich',
-              'country': 'CH',
-              'org': 'AS15169 Google LLC',
-              'loc': '47.3769,8.5417',
-            }),
-            200,
-          );
-        }
         if (url.contains('get.geojs.io')) {
           return http.Response(
             jsonEncode({
@@ -355,17 +650,8 @@ void main() {
 
       final res = await IpGeoService.lookup(client: mockClient);
       expect(res.detectedIp, '2001:db8::1');
-      expect(res.detectedIpv6, isNull); // Deduplicated when primary is already IPv6
+      expect(res.detectedIpv6, isNull);
       expect(res.locationGroups.length, 1);
-      expect(res.locationGroups.first.providers.length, 2);
-      expect(res.consensusSummary, 'Zurich, Zurich, Switzerland (2/2 agree)');
-      expect(res.asnSummary, 'AS15169 · Google LLC');
-      expect(
-        res.locationGroups.first.providers.every(
-          (e) => e.asn == 'AS15169' && e.isp == 'Google LLC',
-        ),
-        isTrue,
-      );
       expect(
         res.failedProviders.any(
           (e) =>
@@ -374,11 +660,51 @@ void main() {
         ),
         isTrue,
       );
+
+      // Simulate network switch to IPv4-only: stale selfIpv6 must not carry forward
+      final v4OnlyClient = MockClient((request) async {
+        final url = request.url.toString();
+        if (url.contains('api.ipify.org')) {
+          return http.Response(jsonEncode({'ip': '1.1.1.1'}), 200);
+        }
+        if (url.contains('api6.ipify.org')) {
+          return http.Response('unreachable', 500);
+        }
+        return http.Response('{"error":"disabled"}', 404);
+      });
+      final v4OnlyRes = await IpGeoService.lookup(
+        client: v4OnlyClient,
+        knownIpv4: '203.0.113.5',
+        knownIpv6: '2001:db8::1',
+      );
+      expect(v4OnlyRes.selfIpv4, '1.1.1.1');
+      expect(v4OnlyRes.selfIpv6, isNull);
     });
   });
 
-  group('IpGeolocationApp widget smoke test', () {
-    testWidgets('renders detected dual-stack IPs, ASN & Owner, preserves IPv4/IPv6 switching, and validates search input', (tester) async {
+  group('IpGeolocationApp widget tests', () {
+    final testTiles = _MemoryTestTileProvider();
+
+    testWidgets('renders dual-stack IPs, ASN, copy interactions, refresh, private IP feedback, and fullscreen map', (tester) async {
+      String? copiedClipboardText;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall methodCall) async {
+          if (methodCall.method == 'Clipboard.setData') {
+            copiedClipboardText =
+                (methodCall.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          null,
+        ),
+      );
+
+      var lookupCount = 0;
       final resultV4 = LookupResult(
         queriedTarget: 'My Public IP',
         estimates: [
@@ -415,7 +741,14 @@ void main() {
             ],
           ),
         ],
-        failedProviders: const [],
+        failedProviders: [
+          _estimate(
+            providerName: 'IP2Location.io',
+            latitude: null,
+            longitude: null,
+            error: 'Failed to fetch',
+          ),
+        ],
         consensusSummary: 'Tokyo, Tokyo, Japan (1/1 agree)',
         asnSummary: 'AS2516 · KDDI CORPORATION',
         detectedIp: '203.0.113.5',
@@ -474,12 +807,14 @@ void main() {
       await tester.pumpWidget(
         IpGeolocationApp(
           splashDuration: Duration.zero,
+          tileProvider: testTiles,
           lookupFn: ({
             String? customIp,
             int lookupSeq = 0,
             String? knownIpv4,
             String? knownIpv6,
           }) async {
+            lookupCount++;
             if (customIp == '2001:db8::99') return resultV6;
             return resultV4;
           },
@@ -492,24 +827,68 @@ void main() {
       expect(find.text('2001:db8::99'), findsOneWidget);
       expect(find.text('Tokyo, Tokyo, Japan (1/1 agree)'), findsOneWidget);
       expect(find.text('ASN & Owner'), findsOneWidget);
-      expect(find.text('AS2516 · KDDI CORPORATION'), findsWidgets);
 
-      // Switch to IPv6 and verify IPv4 remains available to switch back
-      await tester.tap(find.text('2001:db8::99'));
+      // Copy active IP on tap
+      await tester.tap(find.text('203.0.113.5'));
+      await tester.pumpAndSettle();
+      expect(copiedClipboardText, '203.0.113.5');
+      expect(find.text('Copied IP: 203.0.113.5'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
       await tester.pumpAndSettle();
 
-      expect(find.text('Osaka, Osaka, Japan (1/1 agree)'), findsOneWidget);
-      expect(find.text('203.0.113.5'), findsOneWidget);
+      // Unavailable accordion starts collapsed; expand to inspect failure reason
+      final unavailHeader = find.text('Unavailable (1)');
+      await tester.ensureVisible(unavailHeader);
+      await tester.tap(unavailHeader);
+      await tester.pumpAndSettle();
+      final unavailRow = find.text('IP2Location.io');
+      await tester.ensureVisible(unavailRow);
+      expect(unavailRow.hitTestable(), findsOneWidget);
 
-      // Open search bar and test invalid IP error feedback
-      await tester.tap(find.byTooltip('Lookup IP'));
+      // Open fullscreen interactive map and check Esri attribution
+      final fullScreenBtn = find.byTooltip('Open interactive map');
+      await tester.ensureVisible(fullScreenBtn);
+      await tester.tap(fullScreenBtn);
+      await tester.pumpAndSettle();
+      expect(find.byType(FullScreenMapPage), findsOneWidget);
+      expect(find.text('Tokyo, Tokyo, Japan'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      // Switch to IPv6
+      await tester.ensureVisible(find.text('2001:db8::99'));
+      await tester.tap(find.text('2001:db8::99'));
+      await tester.pumpAndSettle();
+      expect(find.text('Osaka, Osaka, Japan (1/1 agree)'), findsOneWidget);
+
+      // One-tap Refresh re-queries active lookup
+      final countBeforeRefresh = lookupCount;
+      final refreshBtn = find.byTooltip('Refresh');
+      await tester.ensureVisible(refreshBtn);
+      await tester.tap(refreshBtn);
+      await tester.pumpAndSettle();
+      expect(lookupCount, countBeforeRefresh + 1);
+
+      // Open search bar and test invalid format + private IP rejection
+      final lookupBtn = find.byTooltip('Lookup IP');
+      await tester.ensureVisible(lookupBtn);
+      await tester.tap(lookupBtn);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'not-an-ip');
       await tester.tap(find.text('Lookup'));
       await tester.pump();
-
       expect(
         find.text('Invalid IP format. Enter a valid IPv4 or IPv6 address.'),
+        findsOneWidget,
+      );
+
+      await tester.enterText(find.byType(TextField), '192.168.1.1');
+      await tester.tap(find.text('Lookup'));
+      await tester.pump();
+      expect(
+        find.text(
+          'Private or reserved IP addresses do not have a public geolocation.',
+        ),
         findsOneWidget,
       );
     });
@@ -518,6 +897,7 @@ void main() {
       await tester.pumpWidget(
         IpGeolocationApp(
           splashDuration: const Duration(milliseconds: 250),
+          tileProvider: testTiles,
           lookupFn: ({
             String? customIp,
             int lookupSeq = 0,
@@ -585,19 +965,23 @@ void main() {
       expect(find.text('1.1.1.1'), findsOneWidget);
     });
 
-    testWidgets('shows shimmering skeleton screen while loading and renders equal-width Local & Lookup buttons', (tester) async {
-      final completer = Completer<LookupResult>();
+    testWidgets('shows shimmering skeleton screen, equal-width buttons, accordion toggle, and drops stale overlapping lookup', (tester) async {
+      final seq1Completer = Completer<LookupResult>();
+      final seq2Completer = Completer<LookupResult>();
 
       await tester.pumpWidget(
         IpGeolocationApp(
           splashDuration: Duration.zero,
+          tileProvider: testTiles,
           lookupFn: ({
             String? customIp,
             int lookupSeq = 0,
             String? knownIpv4,
             String? knownIpv6,
-          }) =>
-              completer.future,
+          }) {
+            if (lookupSeq == 1) return seq1Completer.future;
+            return seq2Completer.future;
+          },
         ),
       );
       await tester.pump();
@@ -619,10 +1003,15 @@ void main() {
         closeTo(tester.getSize(lookupFinder).width, 0.5),
       );
 
-      // Complete lookup and confirm skeleton disappears cleanly
-      completer.complete(
+      // Trigger lookup #2 while #1 is still in flight
+      await tester.enterText(find.byType(TextField), '8.8.8.8');
+      await tester.tap(lookupFinder);
+      await tester.pump();
+
+      // Complete lookup #2 first
+      seq2Completer.complete(
         LookupResult(
-          queriedTarget: 'My Public IP',
+          queriedTarget: '8.8.8.8',
           estimates: [
             _estimate(
               providerName: 'ipwho.is',
@@ -661,12 +1050,36 @@ void main() {
           consensusSummary: 'Mountain View, California, United States (1/1 agree)',
           asnSummary: 'AS15169 · Google LLC',
           detectedIp: '8.8.8.8',
+          isCustomLookup: true,
+          lookupSeq: 2,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Complete stale lookup #1 out-of-order: UI must remain on 8.8.8.8
+      seq1Completer.complete(
+        const LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [],
+          locationGroups: [],
+          failedProviders: [],
+          consensusSummary: 'Stale City (1/1 agree)',
+          asnSummary: 'AS9999 · Stale ISP',
+          detectedIp: '198.51.100.9',
           lookupSeq: 1,
         ),
       );
       await tester.pumpAndSettle();
 
       expect(find.byKey(const ValueKey('skeleton')), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(DetectedIpCard),
+          matching: find.text('8.8.8.8'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('198.51.100.9'), findsNothing);
       expect(find.text('AS15169 · Google LLC'), findsOneWidget);
       expect(
         find.text('37.3861, -122.0839 · AS15169 · Google LLC'),

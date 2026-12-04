@@ -49,4 +49,9 @@ app.*.map.json
 
 # Private local notes & audits
 FIX.md
+.agents/
+android/key.properties
+**/*.keystore
+**/*.jks
+
 
