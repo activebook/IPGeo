@@ -52,6 +52,15 @@ ProviderEstimate _estimate({
   );
 }
 
+void useSurface(WidgetTester tester, Size size) {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+}
+
+void usePhoneSurface(WidgetTester tester) =>
+    useSurface(tester, const Size(700, 600));
+
 void main() {
   group('Coordinate validation', () {
     test('rejects (0, 0), NaN, Infinity, null, and out-of-range coordinates', () {
@@ -708,6 +717,7 @@ void main() {
     final testTiles = _MemoryTestTileProvider();
 
     testWidgets('renders dual-stack IPs, ASN, copy interactions, refresh, private IP feedback, and fullscreen map', (tester) async {
+      usePhoneSurface(tester);
       String? copiedClipboardText;
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         SystemChannels.platform,
@@ -916,6 +926,7 @@ void main() {
     });
 
     testWidgets('shows centered IPGeo splash screen on open and transitions to home', (tester) async {
+      usePhoneSurface(tester);
       await tester.pumpWidget(
         IpGeolocationApp(
           splashDuration: const Duration(milliseconds: 250),
@@ -988,6 +999,7 @@ void main() {
     });
 
     testWidgets('shows shimmering skeleton screen, equal-width buttons, accordion toggle, and drops stale overlapping lookup', (tester) async {
+      usePhoneSurface(tester);
       final seq1Completer = Completer<LookupResult>();
       final seq2Completer = Completer<LookupResult>();
 
@@ -1123,6 +1135,7 @@ void main() {
     });
 
     testWidgets('ProviderRow places latency on title line and wraps long details cleanly on narrow screens', (tester) async {
+      usePhoneSurface(tester);
       const longSubtitle =
           '41.2591, -95.8517 · AS396982 · Comcast Cable Communications Holdings, LLC';
 
@@ -1243,6 +1256,7 @@ void main() {
     });
 
     testWidgets('streams progressive snapshots smoothly, shows header pill until complete, and auto-expands Unavailable when all fail', (tester) async {
+      usePhoneSurface(tester);
       final controller = StreamController<LookupResult>();
       addTearDown(controller.close);
 
@@ -1375,6 +1389,7 @@ void main() {
     });
 
     testWidgets('auto-expands Unavailable when streaming finishes with all providers failed', (tester) async {
+      usePhoneSurface(tester);
       final controller = StreamController<LookupResult>();
       addTearDown(controller.close);
 
@@ -2033,6 +2048,7 @@ void main() {
 
   group('Latency verification & trust UI widget tests', () {
     testWidgets('auto-verifies conflicting clusters, updates confidence/badges, collapses ruled-out map, and uses no CircularProgressIndicator', (tester) async {
+      usePhoneSurface(tester);
       final verifyCompleter = Completer<LatencyVerification>();
       var verifyCalls = 0;
       var lookupCalls = 0;
@@ -2185,6 +2201,7 @@ void main() {
     });
 
     testWidgets('hides latency footer when there is no conflict, and supports Retry on unavailable, Anycast, Inconclusive, and cancels stale verification on conflict lookups', (tester) async {
+      usePhoneSurface(tester);
       final slowVerifyCompleter = Completer<LatencyVerification>();
       var callCount = 0;
 
@@ -3121,6 +3138,7 @@ void main() {
     });
 
     testWidgets('9. Widget renders 1 ClusterMapCard, 7 ProviderRows with no outlier hints, and 4 map markers', (tester) async {
+      usePhoneSurface(tester);
       final ests = phoenixEstimates();
       final groups = LocationConsensus.group(ests);
       final settled = LookupResult(
@@ -4325,6 +4343,7 @@ void main() {
     });
 
     testWidgets('10. Widget Likely state renders status row, amber badge, medium confidence, promoted card, and expanded maps', (tester) async {
+      usePhoneSurface(tester);
       final nyHighTrust = [
         for (final name in ['GeoJS', 'IP.SB'])
           _estimate(
@@ -4451,5 +4470,561 @@ void main() {
       }
     });
   });
+
+  group('Responsive Layout (Compact, Medium, Expanded)', () {
+    LookupResult makeResponsiveResult({
+      int seq = 1,
+      String detectedIp = '1.1.1.1',
+      String? asnSummary = 'AS13335 · Cloudflare, Inc.',
+      bool twoClusters = false,
+      bool withFailed = true,
+    }) {
+      final sydneyEsts = [
+        _estimate(
+          providerName: 'ipwho.is',
+          ip: detectedIp,
+          city: 'Sydney',
+          region: 'New South Wales',
+          country: 'Australia',
+          asn: 'AS13335',
+          isp: 'Cloudflare, Inc.',
+          latitude: -33.8688,
+          longitude: 151.2093,
+          latencyMs: 42,
+        ),
+        _estimate(
+          providerName: 'GeoJS',
+          ip: detectedIp,
+          city: 'Sydney',
+          region: 'New South Wales',
+          country: 'Australia',
+          asn: 'AS13335',
+          isp: 'Cloudflare, Inc.',
+          latitude: -33.8700,
+          longitude: 151.2100,
+          latencyMs: 55,
+        ),
+      ];
+      final singaporeEsts = twoClusters
+          ? [
+              _estimate(
+                providerName: 'ipapi.co',
+                ip: detectedIp,
+                city: 'Singapore',
+                region: 'Singapore',
+                country: 'Singapore',
+                asn: 'AS13335',
+                isp: 'Cloudflare, Inc.',
+                latitude: 1.3521,
+                longitude: 103.8198,
+                latencyMs: 91,
+              ),
+            ]
+          : const <ProviderEstimate>[];
+      final allEsts = [...sydneyEsts, ...singaporeEsts];
+      final groups = LocationConsensus.group(allEsts);
+      return LookupResult(
+        queriedTarget: detectedIp,
+        estimates: allEsts,
+        locationGroups: groups,
+        failedProviders: withFailed
+            ? [
+                _estimate(
+                  providerName: 'IP2Location.io',
+                  error: 'Request timed out',
+                  latencyMs: 5000,
+                ),
+              ]
+            : const [],
+        consensusSummary: LocationConsensus.summarize(groups, allEsts.length),
+        asnSummary: asnSummary,
+        detectedIp: detectedIp,
+        isCustomLookup: true,
+        lookupSeq: seq,
+      );
+    }
+
+    test('1. layoutTierFor breakpoints and TierMetrics constants match spec', () {
+      expect(layoutTierFor(const Size(360, 800)), LayoutTier.compact);
+      expect(layoutTierFor(const Size(719, 900)), LayoutTier.compact);
+      expect(layoutTierFor(const Size(720, 900)), LayoutTier.medium);
+      expect(layoutTierFor(const Size(1099, 900)), LayoutTier.medium);
+      expect(layoutTierFor(const Size(1400, 599)), LayoutTier.medium);
+      expect(layoutTierFor(const Size(1100, 600)), LayoutTier.expanded);
+      expect(layoutTierFor(const Size(1920, 1080)), LayoutTier.expanded);
+
+      final compact = TierMetrics.of(LayoutTier.compact);
+      expect(compact.maxWidth, 460);
+      expect(compact.outerPadding, 16);
+      expect(compact.singleMapHeight, 260);
+      expect(compact.multiMapHeight, 200);
+      expect(compact.mapHeightFor(1), 260);
+      expect(compact.mapHeightFor(2), 200);
+      expect(compact.mapHeightFor(0), 200);
+
+      final medium = TierMetrics.of(LayoutTier.medium);
+      expect(medium.maxWidth, 760);
+      expect(medium.outerPadding, 20);
+      expect(medium.singleMapHeight, 300);
+      expect(medium.multiMapHeight, 220);
+
+      final expanded = TierMetrics.of(LayoutTier.expanded);
+      expect(expanded.maxWidth, 1280);
+      expect(expanded.outerPadding, 24);
+      expect(expanded.singleMapHeight, 380);
+      expect(expanded.multiMapHeight, 280);
+      expect(TierMetrics.sidePaneWidth, 400);
+      expect(TierMetrics.paneGap, 24);
+    });
+
+    testWidgets('2. Compact geometry (412x915 and 700x600) preserves exact 460px single column and 260px map', (tester) async {
+      useSurface(tester, const Size(412, 915));
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              makeResponsiveResult(seq: lookupSeq),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(SafeArea),
+          matching: find.byWidgetPredicate(
+            (w) => w is ConstrainedBox && w.constraints.maxWidth == 460.0,
+          ),
+        ),
+        findsOneWidget,
+      );
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(tester.getSize(find.byType(SingleChildScrollView)).width, 412.0);
+      expect(tester.getSize(find.byType(FlutterMap)).height, 260.0);
+
+      // Widening within Compact (< 720) caps column strictly at 460px
+      tester.view.physicalSize = const Size(700, 600);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(tester.getSize(find.byType(SingleChildScrollView)).width, 460.0);
+      expect(tester.getSize(find.byType(FlutterMap)).height, 260.0);
+    });
+
+    testWidgets('3. Medium layout (900x1000) renders 760px column, 3:2 equal-height Geo & ASN tiles, full-width Geo without ASN, and 300/220px maps', (tester) async {
+      useSurface(tester, const Size(900, 1000));
+      late LookupResult currentResult;
+      currentResult = makeResponsiveResult(seq: 1);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              currentResult.copyWith(lookupSeq: lookupSeq),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      final colRect = tester.getRect(find.byType(SingleChildScrollView));
+      expect(colRect.width, 760.0);
+      expect(colRect.left, 70.0);
+
+      final ipRect = tester.getRect(find.byType(DetectedIpCard));
+      expect(ipRect.width, 720.0);
+
+      final geoFinder = find.ancestor(
+        of: find.text('Geo Consensus'),
+        matching: find.byType(StatTile),
+      );
+      final asnFinder = find.ancestor(
+        of: find.text('ASN & Owner'),
+        matching: find.byType(StatTile),
+      );
+      final geoRect = tester.getRect(geoFinder);
+      final asnRect = tester.getRect(asnFinder);
+
+      expect(geoRect.top, closeTo(asnRect.top, 0.1));
+      expect(geoRect.height, closeTo(asnRect.height, 0.1));
+      expect(geoRect.left, closeTo(ipRect.left, 0.1));
+      expect(asnRect.right, closeTo(ipRect.right, 0.1));
+      expect(asnRect.left - geoRect.right, closeTo(10.0, 0.1));
+      expect(geoRect.width / asnRect.width, closeTo(1.5, 0.02));
+      expect(tester.getSize(find.byType(FlutterMap)).height, 300.0);
+
+      // Without ASN, Geo Consensus spans full 720px inner width
+      currentResult = makeResponsiveResult(asnSummary: null);
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(geoFinder).width, 720.0);
+
+      // Multiple clusters use 220px maps
+      currentResult = makeResponsiveResult(twoClusters: true);
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+      final maps = find.byType(FlutterMap);
+      expect(maps, findsNWidgets(2));
+      expect(tester.getSize(maps.at(0)).height, 220.0);
+      expect(tester.getSize(maps.at(1)).height, 220.0);
+    });
+
+    testWidgets('4. Expanded layout (1440x900) renders 1280px 2-pane dashboard, independent scroll, and 380/280px maps', (tester) async {
+      useSurface(tester, const Size(1440, 900));
+      late LookupResult nextResult;
+      nextResult = makeResponsiveResult(seq: 1);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              nextResult.copyWith(lookupSeq: lookupSeq),
+          latencyVerifyFn: (ip, groups) async {
+            return LatencyVerification(
+              ip: ip,
+              outcome: LatencyOutcome.verified,
+              verdictsByGroupIndex: const {
+                0: ClusterVerdict.verified,
+                1: ClusterVerdict.ruledOut,
+              },
+              evidenceByGroupIndex: const {
+                0: ProbeEvidence(
+                  city: 'Sydney',
+                  country: 'AU',
+                  minRttMs: 6.4,
+                  distanceKm: 5,
+                ),
+                1: ProbeEvidence(
+                  city: 'Sydney',
+                  country: 'AU',
+                  minRttMs: 6.4,
+                  distanceKm: 6300,
+                ),
+              },
+              bestEvidence: const ProbeEvidence(
+                city: 'Sydney',
+                country: 'AU',
+                minRttMs: 6.4,
+                distanceKm: 5,
+              ),
+              ruledOutCount: 1,
+              measuredAt: DateTime.now(),
+            );
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Container constrained to 1280px centered in 1440px viewport
+      final containerFinder = find.descendant(
+        of: find.byType(SafeArea),
+        matching: find.byWidgetPredicate(
+          (w) => w is ConstrainedBox && w.constraints.maxWidth == 1280.0,
+        ),
+      );
+      expect(containerFinder, findsOneWidget);
+      final containerRect = tester.getRect(containerFinder);
+      expect(containerRect.width, 1280.0);
+      expect(containerRect.left, 80.0);
+
+      // Fixed header spans full 1232px inner width above both panes
+      final titleRect = tester.getRect(find.text('IP Geolocation'));
+      final searchBtnRect = tester.getRect(find.byTooltip('Lookup IP'));
+      final ipRect = tester.getRect(find.byType(DetectedIpCard));
+      expect(ipRect.width, TierMetrics.sidePaneWidth);
+      expect(titleRect.left, lessThan(ipRect.right));
+      expect(searchBtnRect.right, closeTo(containerRect.right - 24.0, 2.0));
+      expect(titleRect.bottom, lessThanOrEqualTo(ipRect.top));
+
+      // Geo Consensus, ASN, and Unavailable live in the 400px left pane
+      final geoRect = tester.getRect(
+        find.ancestor(
+          of: find.text('Geo Consensus'),
+          matching: find.byType(StatTile),
+        ),
+      );
+      final asnRect = tester.getRect(
+        find.ancestor(
+          of: find.text('ASN & Owner'),
+          matching: find.byType(StatTile),
+        ),
+      );
+      final unavailRect = tester.getRect(find.text('Unavailable (1)'));
+      expect(geoRect.width, 400.0);
+      expect(asnRect.top, greaterThanOrEqualTo(geoRect.bottom));
+      expect(unavailRect.right, lessThanOrEqualTo(ipRect.right));
+
+      // Right pane holds ClusterMapCard filling remaining width (1232 - 400 - 24 = 808)
+      final cardRect = tester.getRect(find.byType(ClusterMapCard));
+      expect(cardRect.left, greaterThanOrEqualTo(ipRect.right + 23.9));
+      expect(cardRect.width, closeTo(808.0, 0.5));
+      expect(tester.getSize(find.byType(FlutterMap)).height, 380.0);
+
+      // Two independently scrolled panes
+      expect(find.byType(SingleChildScrollView), findsNWidgets(2));
+      final insightPane = find.byKey(const PageStorageKey<String>('pane:insight'));
+      final mapPane = find.byKey(const PageStorageKey<String>('pane:map'));
+      expect(insightPane, findsOneWidget);
+      expect(mapPane, findsOneWidget);
+
+      // Search drawer opens in the left pane under the header
+      await tester.tap(find.byTooltip('Lookup IP'));
+      await tester.pumpAndSettle();
+      final textFieldRect = tester.getRect(find.byType(TextField));
+      expect(textFieldRect.right, lessThanOrEqualTo(ipRect.right));
+
+      // Switch to conflicting two-cluster result: sorted verified-first, ruled-out collapsed, expanded card uses 280px map
+      nextResult = makeResponsiveResult(twoClusters: true);
+      await tester.tap(find.byTooltip('Refresh'));
+      await tester.pumpAndSettle();
+
+      final cards = tester
+          .widgetList<ClusterMapCard>(find.byType(ClusterMapCard))
+          .toList();
+      expect(cards.length, 2);
+      expect(cards[0].group.displayLocation, 'Sydney, New South Wales, Australia');
+      expect(cards[0].group.verdict, ClusterVerdict.verified);
+      expect(cards[1].group.displayLocation, 'Singapore, Singapore, Singapore');
+      expect(cards[1].group.verdict, ClusterVerdict.ruledOut);
+      // Only non-ruled-out cluster map is expanded (280px multi-cluster height)
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(tester.getSize(find.byType(FlutterMap)).height, 280.0);
+
+      // Dragging the map pane vertically leaves left-pane DetectedIpCard untouched
+      final ipTopBefore = tester.getRect(find.byType(DetectedIpCard)).top;
+      await tester.drag(mapPane, const Offset(0, -180));
+      await tester.pumpAndSettle();
+      final ipTopAfter = tester.getRect(find.byType(DetectedIpCard)).top;
+      expect(ipTopAfter, closeTo(ipTopBefore, 0.1));
+    });
+
+    testWidgets('5. Expanded height guard (1400x560) falls back to Medium single-column layout', (tester) async {
+      useSurface(tester, const Size(1400, 560));
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              makeResponsiveResult(seq: lookupSeq),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SingleChildScrollView), findsOneWidget);
+      expect(tester.getSize(find.byType(SingleChildScrollView)).width, 760.0);
+    });
+
+    testWidgets('6. Shimmer skeleton mirrors Compact, Medium, and Expanded geometries', (tester) async {
+      useSurface(tester, const Size(412, 915));
+      final completer = Completer<LookupResult>();
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) =>
+              completer.future,
+        ),
+      );
+      await tester.pump();
+
+      var skeletons = tester
+          .widgetList<SkeletonLoadingView>(find.byType(SkeletonLoadingView))
+          .toList();
+      expect(skeletons.length, 1);
+      expect(skeletons.first.layout, SkeletonLayout.stacked);
+      expect(find.byKey(const ValueKey('skeleton')), findsOneWidget);
+
+      // Medium skeleton
+      tester.view.physicalSize = const Size(900, 1000);
+      await tester.pump();
+      skeletons = tester
+          .widgetList<SkeletonLoadingView>(find.byType(SkeletonLoadingView))
+          .toList();
+      expect(skeletons.length, 1);
+      expect(skeletons.first.layout, SkeletonLayout.mediumStacked);
+      expect(find.byKey(const ValueKey('skeleton')), findsOneWidget);
+
+      // Expanded skeleton splits summaryOnly (left) and locationsOnly (right)
+      tester.view.physicalSize = const Size(1440, 900);
+      await tester.pump();
+      final summaryFinder = find.descendant(
+        of: find.byKey(const PageStorageKey<String>('pane:insight')),
+        matching: find.byType(SkeletonLoadingView),
+      );
+      final locFinder = find.descendant(
+        of: find.byKey(const PageStorageKey<String>('pane:map')),
+        matching: find.byType(SkeletonLoadingView),
+      );
+      expect(summaryFinder, findsOneWidget);
+      expect(locFinder, findsOneWidget);
+      expect(
+        tester.widget<SkeletonLoadingView>(summaryFinder).layout,
+        SkeletonLayout.summaryOnly,
+      );
+      expect(
+        tester.widget<SkeletonLoadingView>(locFinder).layout,
+        SkeletonLayout.locationsOnly,
+      );
+      expect(
+        tester.getRect(locFinder).left,
+        greaterThanOrEqualTo(tester.getRect(summaryFinder).right + 23.9),
+      );
+    });
+
+    testWidgets('7. Live window resize preserves state without exceptions or duplicate lookups', (tester) async {
+      useSurface(tester, const Size(412, 915));
+      var lookupCalls = 0;
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async {
+            lookupCalls++;
+            return makeResponsiveResult(seq: lookupSeq);
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(lookupCalls, 1);
+      expect(find.text('1.1.1.1'), findsOneWidget);
+
+      for (final nextSize in const [
+        Size(1440, 900),
+        Size(900, 1000),
+        Size(412, 915),
+      ]) {
+        tester.view.physicalSize = nextSize;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('1.1.1.1'), findsOneWidget);
+        expect(
+          find.text('Sydney, New South Wales, Australia (2/2 agree)'),
+          findsOneWidget,
+        );
+        expect(lookupCalls, 1);
+      }
+    });
+
+    testWidgets('8. Medium IntrinsicHeight renders every LatencyStatusRow state cleanly', (tester) async {
+      useSurface(tester, const Size(900, 1000));
+      var nextCompleter = Completer<LatencyVerification>();
+      final twoClusters = makeResponsiveResult(twoClusters: true);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              twoClusters.copyWith(lookupSeq: lookupSeq),
+          latencyVerifyFn: (ip, groups) => nextCompleter.future,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(find.text('Verifying by latency…'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 1) Resolve as rateLimited -> shows Retry button inside IntrinsicHeight
+      nextCompleter.complete(
+        LatencyVerification(
+          ip: '1.1.1.1',
+          outcome: LatencyOutcome.rateLimited,
+          verdictsByGroupIndex: const {},
+          ruledOutCount: 0,
+          measuredAt: DateTime.now(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Latency check unavailable'), findsOneWidget);
+      expect(find.text('Retry'), findsOneWidget);
+
+      final geoFinder = find.ancestor(
+        of: find.text('Geo Consensus'),
+        matching: find.byType(StatTile),
+      );
+      final asnFinder = find.ancestor(
+        of: find.text('ASN & Owner'),
+        matching: find.byType(StatTile),
+      );
+      expect(
+        tester.getRect(geoFinder).height,
+        closeTo(tester.getRect(asnFinder).height, 0.1),
+      );
+
+      // 2) Tap Retry and resolve as Likely -> amber footer inside IntrinsicHeight
+      nextCompleter = Completer<LatencyVerification>();
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      nextCompleter.complete(
+        LatencyVerification(
+          ip: '1.1.1.1',
+          outcome: LatencyOutcome.likely,
+          verdictsByGroupIndex: const {
+            0: ClusterVerdict.likely,
+            1: ClusterVerdict.plausible,
+          },
+          bestEvidence: const ProbeEvidence(
+            city: 'Sydney',
+            country: 'AU',
+            minRttMs: 38.0,
+            distanceKm: 120,
+          ),
+          ruledOutCount: 0,
+          measuredAt: DateTime.now(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Likely · Sydney probe 38.0 ms'), findsOneWidget);
+      expect(
+        tester.getRect(geoFinder).height,
+        closeTo(tester.getRect(asnFinder).height, 0.1),
+      );
+    });
+  });
 }
+
 

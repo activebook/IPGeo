@@ -81,8 +81,17 @@ class SplashView extends StatelessWidget {
   }
 }
 
+enum SkeletonLayout { stacked, mediumStacked, summaryOnly, locationsOnly }
+
 class SkeletonLoadingView extends StatefulWidget {
-  const SkeletonLoadingView({super.key});
+  final SkeletonLayout layout;
+  final double? mapHeight;
+
+  const SkeletonLoadingView({
+    super.key,
+    this.layout = SkeletonLayout.stacked,
+    this.mapHeight,
+  });
 
   @override
   State<SkeletonLoadingView> createState() => _SkeletonLoadingViewState();
@@ -107,24 +116,89 @@ class _SkeletonLoadingViewState extends State<SkeletonLoadingView>
     super.dispose();
   }
 
+  double get _effectiveMapHeight {
+    if (widget.mapHeight != null) return widget.mapHeight!;
+    switch (widget.layout) {
+      case SkeletonLayout.stacked:
+        return 240;
+      case SkeletonLayout.mediumStacked:
+        return 300;
+      case SkeletonLayout.summaryOnly:
+        return 240;
+      case SkeletonLayout.locationsOnly:
+        return 380;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final mapHeight = _effectiveMapHeight;
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
         final t = _controller.value;
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _buildDetectedIpSkeleton(t),
-            const SizedBox(height: 10),
-            _buildStatTileSkeleton(t, labelWidth: 92, valueWidth: 220),
-            const SizedBox(height: 10),
-            _buildStatTileSkeleton(t, labelWidth: 84, valueWidth: 180),
-            const SizedBox(height: 14),
-            _buildLocationCardSkeleton(t),
-          ],
-        );
+        switch (widget.layout) {
+          case SkeletonLayout.stacked:
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildDetectedIpSkeleton(t),
+                const SizedBox(height: 10),
+                _buildStatTileSkeleton(t, labelWidth: 92, valueWidth: 220),
+                const SizedBox(height: 10),
+                _buildStatTileSkeleton(t, labelWidth: 84, valueWidth: 180),
+                const SizedBox(height: 14),
+                _buildLocationCardSkeleton(t, mapHeight: mapHeight),
+              ],
+            );
+          case SkeletonLayout.mediumStacked:
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildDetectedIpSkeleton(t),
+                const SizedBox(height: 10),
+                IntrinsicHeight(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        flex: 3,
+                        child: _buildStatTileSkeleton(
+                          t,
+                          labelWidth: 92,
+                          valueWidth: 220,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: _buildStatTileSkeleton(
+                          t,
+                          labelWidth: 84,
+                          valueWidth: 180,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildLocationCardSkeleton(t, mapHeight: mapHeight),
+              ],
+            );
+          case SkeletonLayout.summaryOnly:
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _buildDetectedIpSkeleton(t),
+                const SizedBox(height: 10),
+                _buildStatTileSkeleton(t, labelWidth: 92, valueWidth: 220),
+                const SizedBox(height: 10),
+                _buildStatTileSkeleton(t, labelWidth: 84, valueWidth: 180),
+              ],
+            );
+          case SkeletonLayout.locationsOnly:
+            return _buildLocationCardSkeleton(t, mapHeight: mapHeight);
+        }
       },
     );
   }
@@ -199,7 +273,7 @@ class _SkeletonLoadingViewState extends State<SkeletonLoadingView>
     );
   }
 
-  Widget _buildLocationCardSkeleton(double t) {
+  Widget _buildLocationCardSkeleton(double t, {double mapHeight = 240}) {
     return Card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -220,7 +294,7 @@ class _SkeletonLoadingViewState extends State<SkeletonLoadingView>
               ShimmerBox(
                 t: t,
                 width: double.infinity,
-                height: 240,
+                height: mapHeight,
                 radius: 0,
                 baseColor: const Color(0xFFF1F5F9),
                 highlightColor: const Color(0xFFF8FAFC),

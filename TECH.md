@@ -34,7 +34,8 @@ This document covers the technical architecture, data sources, consensus algorit
 │   │   ├── provider_profiles.dart   # Provider trust tiers, weights, platform availability (single source of truth)
 │   │   └── latency_verifier.dart    # Globalping RTT measurements + speed-of-light cluster verification
 │   └── ui/
-│       ├── home_page.dart           # Main state, request cancellation, pull/tap refresh, clipboard actions
+│       ├── home_page.dart           # Main state, request cancellation, pull/tap refresh, clipboard actions, tier-aware layout
+│       ├── responsive.dart          # LayoutTier enum, breakpoints, per-tier container/map metrics (pure, unit-tested)
 │       └── widgets/
 │           ├── cluster_map_card.dart      # RepaintBoundary-isolated inline & full-screen map views
 │           ├── collapsible_section.dart   # Cached-body animated accordion & compact provider rows
@@ -413,6 +414,69 @@ Acceptance: `flutter analyze` → 0 issues; `flutter test` → all green; bump `
 - **Custom Collapsible Sections (`CollapsibleSection`)**: Replaces Material `ExpansionTile` with a lightweight `SizeTransition` (`150ms`, `Curves.easeOutCubic`) and a `RepaintBoundary`-cached body keyed on list identity, preserving expand/collapse state across streaming updates while refreshing rows cleanly when `items` changes.
 - **Web Boot Splash Removal**: A `flutter-first-frame` listener in `web/index.html` removes `#boot-splash` from the DOM once Flutter paints its first frame.
 - **Shimmer Skeleton (`SkeletonLoadingView`)**: Driven by a single `AnimationController` (`1350ms` repeat) updating linear gradients across lightweight placeholder containers.
+
+### Responsive Layout Tiers (`lib/ui/responsive.dart`, v1.0.12)
+
+Design contract: DESIGN §10. **Hard rule: the Compact tier must produce the same widget tree and geometry as v1.0.11** (`Align(topCenter)` → `ConstrainedBox(maxWidth: 460)` → `Container(#F8FAFC, minHeight)` → `RefreshIndicator` → `SingleChildScrollView(padding: 16)` → `Column`). Do not restyle any card.
+
+1. **`lib/ui/responsive.dart`** (pure Dart + `flutter/widgets.dart`, no state):
+   ```dart
+   enum LayoutTier { compact, medium, expanded }
+
+   const double kMediumMinWidth = 720;
+   const double kExpandedMinWidth = 1100;
+   const double kExpandedMinHeight = 600;
+
+   LayoutTier layoutTierFor(Size size) {
+     if (size.width < kMediumMinWidth) return LayoutTier.compact;
+     if (size.width >= kExpandedMinWidth && size.height >= kExpandedMinHeight) {
+       return LayoutTier.expanded;
+     }
+     return LayoutTier.medium;
+   }
+
+   class TierMetrics {
+     final double maxWidth;        // 460 / 760 / 1280
+     final double outerPadding;    // 16 / 20 / 24
+     final double singleMapHeight; // 260 / 300 / 380
+     final double multiMapHeight;  // 200 / 220 / 280
+     static const double sidePaneWidth = 400; // expanded only
+     static const double paneGap = 24;        // expanded only
+     const TierMetrics._(...);
+     static TierMetrics of(LayoutTier tier);
+   }
+   ```
+   Tier is computed from the existing `LayoutBuilder` in `home_page.dart` (`Size(constraints.maxWidth, constraints.maxHeight)` inside `SafeArea`), **not** `MediaQuery`, so it reflects the real body size and is trivially testable.
+
+2. **`home_page.dart` refactor** (behaviour-preserving extraction first, then branch):
+   - Extract the header `Row` (icon, title, `_StreamingProgressPill`, Refresh, Search/Close) into `Widget _buildHeader({required bool isStreaming, required bool showSkeleton, LookupResult? result})`.
+   - `_buildMinimalSummary(result, tier)`: Compact & Expanded return today's `Column` unchanged. Medium returns `DetectedIpCard`, `SizedBox(height: 10)`, then — if `asnSummary != null` — `IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [Expanded(flex: 3, child: geoTile), SizedBox(width: 10), Expanded(flex: 2, child: asnTile)]))`, else `geoTile` full width. Build `geoTile` / `asnTile` once (same `StatTile` args as today) and reuse in both branches. `StatTile`'s root `Material` → `Column(stretch)` already fills the stretched height; content stays top-aligned.
+   - `_buildLocationCards(result, tier, {bool includeUnavailable = true})`: `mapHeight` from `TierMetrics.of(tier)` (`single` when `locationGroups.length == 1`, else `multi`). Keep `ClusterMapCard` keys (`'cluster:$lookupSeq:$originIndex'`) unchanged. Extract the `Unavailable (N)` card into `Widget? _buildUnavailableCard(result)` so Expanded can place it in the left pane.
+   - `build()` branches on tier inside the existing `LayoutBuilder`:
+     - **compact**: today's tree verbatim (using the extracted helpers, maxWidth `460`, padding `16`, `ValueKey('skeleton')` when loading).
+     - **medium**: same tree with maxWidth `760`, padding `EdgeInsets.all(20)`, medium summary, `SkeletonLoadingView(key: ValueKey('skeleton'), layout: SkeletonLayout.mediumStacked)` while loading.
+     - **expanded**: `Align(topCenter)` → `ConstrainedBox(maxWidth: 1280)` → `Container(#F8FAFC, height: constraints.maxHeight)` → `Padding(24, bottom: 0)` → `Column[ _buildHeader(...), SizedBox(14), Expanded(Row(crossAxisAlignment: stretch, children: [ SizedBox(width: 400, child: SingleChildScrollView(controller: _insightScrollController, padding: bottom 24, child: Column[search drawer?, summary | SkeletonLoadingView(layout: SkeletonLayout.summaryOnly), SizedBox(12), unavailable?])), SizedBox(width: 24), Expanded(child: RefreshIndicator(child: SingleChildScrollView(controller: _mapScrollController, physics: AlwaysScrollable, padding: bottom 24, child: locations-without-unavailable | SkeletonLoadingView(layout: SkeletonLayout.locationsOnly)))) ])) ]`.
+   - Use distinct `PageStorageKey`s (`'pane:insight'`, `'pane:map'`) and dedicated `_insightScrollController` / `_mapScrollController` on the two expanded scroll views so desktop scrollbars work cleanly without `PrimaryScrollController` multi-attachment conflicts.
+   - All state (`_result`, `_showSearch`, `_ipController`, `_verifyingLatency`, seq counters) lives in `_IpGeolocationHomePageState` and is untouched, so tier switches during a live resize preserve lookup state. Do **not** add GlobalKeys to cards.
+
+3. **`SkeletonLoadingView`** (`splash_and_skeleton.dart`): add `final SkeletonLayout layout;` with `enum SkeletonLayout { stacked, mediumStacked, summaryOnly, locationsOnly }` (default `stacked` = today's output, unchanged). `mediumStacked` puts the two stat-tile skeletons in an `IntrinsicHeight` `Row` (`flex 3 : 2`, gap `10`). `summaryOnly` = IP + two stat tiles; `locationsOnly` = location card only. Keep the single `AnimationController` per instance; two instances in Expanded is fine.
+
+4. **`ClusterMapCard` / `FullScreenMapPage` / `summary_cards.dart` / `collapsible_section.dart`**: no changes expected. `ClusterMapCard` already takes `mapHeight` and fits its camera via `MapController` / `buildClusterMapOptions`, which adapts to wider maps automatically (`CameraFit.bounds` padding `36`, `maxZoom 12`).
+
+5. **Web shell**: no change to `web/index.html` / manifest. Flutter re-runs `LayoutBuilder` on browser resize.
+
+#### Required Tests: Responsive Layout (`test/ip_geo_test.dart`, new `group('Responsive Layout …')`)
+Set sizes with `tester.view.physicalSize` + `tester.view.devicePixelRatio = 1.0` and `addTearDown(tester.view.reset)`.
+1. **`layoutTierFor` unit**: `360×800`, `719×900` → compact; `720×900`, `1099×900`, `1400×599` → medium; `1100×600`, `1920×1080` → expanded. `TierMetrics.of` returns the table values.
+2. **Phone regression guard**: Existing widget tests currently run on the default `800×600` surface, which would now be Medium. Add a shared helper `void usePhoneSurface(WidgetTester t)` that sets `700×600` (Compact, and the exact same `460×600` app column geometry as today) and call it at the start of **every pre-existing `testWidgets`**. Those tests must then pass with **zero assertion changes**.
+3. **Compact geometry (`412×915` and `700×600`)**: exactly one `ConstrainedBox` with `maxWidth == 460` above the body; app column width `== min(width, 460)`; single cluster map `SizedBox` height `260`; exactly one vertical `SingleChildScrollView` in the body.
+4. **Medium (`900×1000`)**: body column width `760` (`ConstrainedBox maxWidth 760`); `Geo Consensus` and `ASN & Owner` tiles share the same top `dy` and equal heights, Geo tile wider than ASN tile (≈ `3:2`); `DetectedIpCard` width equals full column inner width (`720`); without ASN, Geo tile spans full inner width; single map height `300`, multi `220`.
+5. **Expanded (`1440×900`)**: header title `dx` < `DetectedIpCard` right edge and header spans the `1232px` inner width; `DetectedIpCard` width `== 400`; first `ClusterMapCard` left `dx ≥ DetectedIpCard right + 24`, width `== 1232 − 400 − 24 = 808`; two independently scrollable `SingleChildScrollView`s; `Unavailable (N)` card lies in the left pane (`dx` < 450 relative to container); single map height `380`, multi `280`; ruled-out card still last and collapsed.
+6. **Expanded height guard**: `1400×560` renders Medium (no side-by-side panes).
+7. **Skeleton per tier**: during loading at `1440×900`, one `SkeletonLoadingView` with `summaryOnly` in the left pane and one with `locationsOnly` in the right; at `412×915` exactly one `stacked`.
+8. **Live resize**: complete a lookup at `412×915`, resize to `1440×900`, then to `900×1000`, then back → no exceptions (`tester.takeException() == null`), same `detectedIp` and consensus text visible each time, no new network calls triggered by resizing (MockClient call count unchanged).
+
+Acceptance: `flutter analyze` → 0 issues; `flutter test` → all green (existing 53 + new); headless Chromium screenshots at `360×800`, `412×915`, `768×1024`, `1024×768`, `1280×800`, `1440×900`, `1920×1080` with `0` page errors and Compact screenshots visually identical to v1.0.11; bump `pubspec.yaml` to `1.0.12+13` when releasing.
 
 ---
 

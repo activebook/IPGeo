@@ -18,7 +18,7 @@ This document describes the product design, visual language, layout hierarchy, a
 
 | Role | Hex | Usage |
 | :--- | :--- | :--- |
-| Outer Viewport Canvas | `#F1F5F9` | Desktop/tablet backdrop framing the centered app column |
+| Outer Viewport Canvas | `#F1F5F9` | Backdrop framing the centered app container on wide windows (`460` / `760` / `1280px` per layout tier, §10) |
 | Primary App Canvas | `#F8FAFC` | Main scroll surface, splash background, active IP inset |
 | Elevated Card Surface | `#FFFFFF` | Summary cards, search bar, map & provider cards |
 | Subtle Hairline Border | `#E2E8F0` | Card outlines, inset dividers, icon container borders |
@@ -73,7 +73,7 @@ Each active provider (`10` on Web, `11` on Android) is assigned a distinct color
 
 ## 4. Layout & Screen Anatomy
 
-- **Responsive Container**: Centered column constrained to `460px` max width on desktop/tablet screens and full width on phones, with `16px` outer padding.
+- **Responsive Container**: Three layout tiers (§10). **Compact** (phones, `< 720px`) is the original centered column constrained to `460px` max width (full width on phones) with `16px` outer padding; **Medium** widens to a `760px` column; **Expanded** becomes a `1280px` two-pane dashboard. The anatomy below describes the Compact tier; §10 describes how Medium and Expanded rearrange the same components.
 - **Header Bar**: Rounded `26 × 26` app icon, `IP Geolocation` title (`18px` bold), an inline live progress pill while providers are still streaming (e.g., `6/10` on Web or `6/11` on Android), and compact `Refresh` + `Search / Close` icon buttons.
 - **Summary Stack**:
   1. **Detected IP / Target IP Card**: Displays `IPv4` and `IPv6` rows; highlights the active protocol and allows single-tap switching on dual-stack connections. Shows a quick `Local` reset action during custom IP lookups and one-tap copy.
@@ -259,3 +259,91 @@ Fallback stages use **1 probe per conflicting cluster** (max 3 probes) to stay f
 - **Incomplete `traceroute` Safeguard**
   - When a `traceroute` never reaches the target IP and only intermediate routers reply, private/local hops are ignored (`hop ≥ 3`, public IP required) and probes must either reach **`hop ≥ 4`** or converge on the **same `/24` (IPv4) or `/48` (IPv6) border router subnet** across candidates.
   - Incomplete traceroutes are restricted strictly to **Tier 2 (`Likely`)** and can **never** hard-verify or rule out a cluster.
+
+---
+
+## 10. Responsive Layout: Compact · Medium · Expanded (v1.0.12)
+
+> Evolves §4 (Responsive Container). Implementation contract: TECH §5 "Responsive Layout Tiers".
+
+### Problem
+On desktop browsers and Android tablets the whole app was a `460px` phone column floating in empty `#F1F5F9` space (≈ `730px` of blank on each side of a `1920px` monitor). Maps were small, and the user had to scroll a long single column while most of the screen was unused.
+
+### Principles
+1. **Phone mode is sacred.** The Compact tier stays the **current layout, pixel-for-pixel**: same `460px` column, same `16px` padding, same order, same map heights (`260` / `200px`), same pull-to-refresh. Nothing in this section changes phones.
+2. **Same components, rearranged — never redesigned.** Medium and Expanded reuse the exact same cards (`DetectedIpCard`, `StatTile`, `LatencyStatusRow`, `ClusterMapCard`, `CollapsibleSection`, `ProviderRow`), colors, radii, typography, badges, and animations. Only the positions and map heights change, so the app feels like the same product at every size.
+3. **Readable widths, not stretched widths.** Text cards never grow past phone-like reading widths (≈ `400px` side pane, `760px` max single column). Only the **map** benefits from extra space.
+4. **Stable during streaming.** Ranked cluster cards stay in **one vertical list** at every tier (no grid), so streaming arrivals and verdict re-ordering never cause cards to jump across columns.
+
+### 10.1 Tiers & Breakpoints
+Tier is picked from the **available width and height of the app body** (after `SafeArea`), not the device type:
+
+| Tier | Condition | Container | Outer padding | Typical devices |
+| :--- | :--- | :--- | :--- | :--- |
+| **Compact** | width `< 720px` | Centered column, max `460px` | `16px` | Phones (portrait & most landscape), narrow browser windows |
+| **Medium** | `720px ≤ width < 1100px`, **or** width `≥ 1100px` with height `< 600px` | Centered column, max `760px` | `20px` | Tablets portrait, large phones landscape, half-screen desktop windows |
+| **Expanded** | width `≥ 1100px` **and** height `≥ 600px` | Centered two-pane dashboard, max `1280px` | `24px` | Desktop browsers, tablets landscape, Chromebooks |
+
+- The height guard keeps short, wide windows (e.g., a browser docked low, or a phone in landscape) out of the two-pane layout, where two independently scrolling panes would feel cramped.
+- Beyond each container's max width, the `#F1F5F9` Outer Viewport Canvas frames the app exactly as today.
+- Resizing a browser window reflows instantly. Lookup state (current IP, results, verification verdicts, search text) is preserved across tier changes. Per-card UI state (e.g., collapsed accordions) may reset on a tier switch, which is acceptable.
+
+### 10.2 Compact (unchanged)
+Exactly §4: header → (search drawer) → Detected IP → Geo Consensus (+ latency row) → ASN & Owner → cluster cards → `Unavailable (N)`, in one scroll view with pull-to-refresh.
+
+### 10.3 Medium — Wider Single Column
+```text
+┌──────────────────────── 760px ────────────────────────┐
+│ [icon] IP Geolocation            (6/10)   ⟳   🔍       │
+│ [ search drawer (when open) ...................... ]   │
+│ ┌ Detected IP ─────────────────────────────────────┐   │
+│ └──────────────────────────────────────────────────┘   │
+│ ┌ Geo Consensus (3) ──────────┐ ┌ ASN & Owner (2) ──┐   │
+│ │ … + latency row              │ │ …                 │   │
+│ └──────────────────────────────┘ └───────────────────┘   │
+│ ┌ Cluster card (map 300px / 220px) ─────────────────┐   │
+│ │ Providers (N) …                                    │   │
+│ └────────────────────────────────────────────────────┘   │
+│ ┌ Unavailable (N) ─────────────────────────────────┐   │
+└────────────────────────────────────────────────────────┘
+```
+- Same order and single scroll view (with pull-to-refresh) as Compact.
+- **Geo Consensus and ASN & Owner sit side by side** at a `3 : 2` width ratio with a `10px` gap, both cards stretched to the **same height** so the row reads as one clean band. Geo Consensus stays on the left (primary reading position). If ASN is unavailable, Geo Consensus spans the full width.
+- Detected IP card stays full width (its dual-stack rows and copy actions need horizontal room).
+- Cluster map height: **`300px`** for a single cluster, **`220px`** when multiple clusters appear.
+
+### 10.4 Expanded — Two-Pane Dashboard
+```text
+┌──────────────────────────────────── 1280px ────────────────────────────────────┐
+│ [icon] IP Geolocation                                    (6/10)   ⟳   🔍        │  ← header spans both panes, fixed
+├───────────── 400px ─────────────┬──────────────── flexible ───────────────────┤
+│ [ search drawer (when open) ]   │ ┌ Cluster card #1 (map 380px / 280px) ─────┐ │
+│ ┌ Detected IP ────────────────┐ │ │                                           │ │
+│ └─────────────────────────────┘ │ │                                           │ │
+│ ┌ Geo Consensus + latency row ┐ │ ├ Providers (N) ────────────────────────────┤ │
+│ └─────────────────────────────┘ │ └───────────────────────────────────────────┘ │
+│ ┌ ASN & Owner ────────────────┐ │ ┌ Cluster card #2 …                         ┐ │
+│ └─────────────────────────────┘ │                                               │
+│ ┌ Unavailable (N) ────────────┐ │                                               │
+│      (scrolls independently)    │            (scrolls independently)            │
+└─────────────────────────────────┴───────────────────────────────────────────────┘
+```
+- **Header bar spans the full dashboard width** and stays fixed at the top, so both panes start at the same baseline (no ragged top edge). Title, streaming pill, `Refresh`, and `Search / Close` are unchanged.
+- **Left "Insight" pane (`400px` fixed)** — the phone narrative, at phone width: search drawer (opens here, under the header), Detected IP, Geo Consensus with confidence dot and latency row, ASN & Owner, then `Unavailable (N)`. It answers *who / where / whose network* at a glance.
+- **Right "Map" pane (flexible, `≈ 628–808px`)** — the ranked cluster cards in one vertical list (or the `No geolocation coordinates available.` empty card). Cards keep their exact internal anatomy: header with color dot, place label, verdict badge, then map, then `Providers (N)` accordion.
+- Map height: **`380px`** for a single cluster, **`280px`** when multiple clusters appear. Ruled-out cards still collapse their map and fade to `55%` opacity, and still sort last.
+- `24px` gap between panes, `24px` outer padding. Each pane scrolls independently with the platform's default desktop scrollbar; pull-to-refresh stays available on the Map pane for touch tablets.
+- Fullscreen map, copy actions, tooltips, and all latency-verification states (§7, §9) behave exactly as in Compact.
+
+### 10.5 Loading States per Tier
+- **Splash** (§3) is centered and unchanged at every tier.
+- **Shimmer skeleton** mirrors the final geometry of the active tier, so content never jumps when it arrives:
+  - Compact: unchanged single-column skeleton.
+  - Medium: IP placeholder full width, the two stat-tile placeholders side by side (`3 : 2`), location-card placeholder below.
+  - Expanded: header shown normally; IP + two stat-tile placeholders in the left pane, location-card placeholder in the right pane.
+- The streaming progress pill stays in the header at every tier.
+
+### 10.6 Non-Goals
+- No new controls, hints, or tier-specific features (e.g., no combined "all clusters" map, no grid of cluster cards) — this release only re-flows the existing UI.
+- No change to colors, typography, card styling, or provider palette.
+- No change to the Android phone experience or the Web experience below `720px`.

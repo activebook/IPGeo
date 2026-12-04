@@ -10,6 +10,7 @@ import '../models/geo_models.dart';
 import '../services/ip_geo_service.dart';
 import '../services/latency_verifier.dart';
 import '../services/location_consensus.dart';
+import 'responsive.dart';
 import 'widgets/cluster_map_card.dart';
 import 'widgets/collapsible_section.dart';
 import 'widgets/splash_and_skeleton.dart';
@@ -39,6 +40,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   static const Duration _verifyCacheTtl = Duration(minutes: 30);
 
   final TextEditingController _ipController = TextEditingController();
+  final ScrollController _insightScrollController = ScrollController();
+  final ScrollController _mapScrollController = ScrollController();
   final Map<String, LatencyVerification> _verifyCache = {};
 
   late bool _showSplash;
@@ -107,6 +110,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   void dispose() {
     _splashTimer?.cancel();
     _cancelActiveLookup();
+    _insightScrollController.dispose();
+    _mapScrollController.dispose();
     _ipController.dispose();
     super.dispose();
   }
@@ -462,138 +467,265 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                   key: const ValueKey('home'),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      return Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 460),
-                          child: Container(
-                            constraints: BoxConstraints(
-                              minHeight: constraints.maxHeight,
-                            ),
-                            color: const Color(0xFFF8FAFC),
-                            child: RefreshIndicator(
-                              color: const Color(0xFF0D9488),
-                              backgroundColor: Colors.white,
-                              onRefresh: () =>
-                                  _runLookup(customIp: _activeTargetIp),
-                              child: SingleChildScrollView(
-                                physics: const AlwaysScrollableScrollPhysics(),
-                                padding: const EdgeInsets.all(16),
-                                child: Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        Container(
-                                          decoration: BoxDecoration(
-                                            borderRadius:
-                                                BorderRadius.circular(8),
-                                            border: Border.all(
-                                              color: const Color(0xFFE2E8F0),
-                                            ),
-                                          ),
-                                          child: ClipRRect(
-                                            borderRadius:
-                                                BorderRadius.circular(7),
-                                            child: Image.asset(
-                                              'assets/images/app_icon.png',
-                                              width: 26,
-                                              height: 26,
-                                              errorBuilder: (_, __, ___) =>
-                                                  const Icon(
-                                                Icons.radar,
-                                                color: Color(0xFF0D9488),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 10),
-                                        const Expanded(
-                                          child: Text(
-                                            'IP Geolocation',
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 18,
-                                              fontWeight: FontWeight.w700,
-                                              color: Color(0xFF0F172A),
-                                            ),
-                                          ),
-                                        ),
-                                        AnimatedSwitcher(
-                                          duration:
-                                              const Duration(milliseconds: 220),
-                                          child: isStreaming
-                                              ? _StreamingProgressPill(
-                                                  key: const ValueKey(
-                                                    'streaming-pill',
-                                                  ),
-                                                  completed:
-                                                      result.completedProviders,
-                                                  total: result.totalProviders,
-                                                )
-                                              : const SizedBox.shrink(
-                                                  key: ValueKey(
-                                                    'streaming-done',
-                                                  ),
-                                                ),
-                                        ),
-                                        IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: showSkeleton
-                                              ? null
-                                              : () => _runLookup(
-                                                    customIp: _activeTargetIp,
-                                                  ),
-                                          icon: const Icon(
-                                            Icons.refresh,
-                                            color: Color(0xFF334155),
-                                          ),
-                                          tooltip: 'Refresh',
-                                        ),
-                                        IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          onPressed: () {
-                                            setState(
-                                              () => _showSearch = !_showSearch,
-                                            );
-                                          },
-                                          icon: Icon(
-                                            _showSearch
-                                                ? Icons.close
-                                                : Icons.search,
-                                            color: const Color(0xFF334155),
-                                          ),
-                                          tooltip: _showSearch
-                                              ? 'Close Search'
-                                              : 'Lookup IP',
-                                        ),
-                                      ],
-                                    ),
-                                    if (_showSearch) ...[
-                                      const SizedBox(height: 10),
-                                      _buildSearchBar(),
-                                    ],
-                                    const SizedBox(height: 14),
-                                    if (showSkeleton)
-                                      const SkeletonLoadingView(
-                                        key: ValueKey('skeleton'),
-                                      )
-                                    else ...[
-                                      _buildMinimalSummary(result!),
-                                      const SizedBox(height: 14),
-                                      _buildLocationCards(result),
-                                    ],
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
+                      final tier = layoutTierFor(
+                        Size(constraints.maxWidth, constraints.maxHeight),
+                      );
+                      final metrics = TierMetrics.of(tier);
+                      if (tier == LayoutTier.expanded) {
+                        return _buildExpandedBody(
+                          maxHeight: constraints.maxHeight,
+                          metrics: metrics,
+                          showSkeleton: showSkeleton,
+                          isStreaming: isStreaming,
+                          result: result,
+                        );
+                      }
+                      return _buildSingleColumnBody(
+                        tier: tier,
+                        maxHeight: constraints.maxHeight,
+                        metrics: metrics,
+                        showSkeleton: showSkeleton,
+                        isStreaming: isStreaming,
+                        result: result,
                       );
                     },
                   ),
                 ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeader({
+    required bool isStreaming,
+    required bool showSkeleton,
+    required LookupResult? result,
+  }) {
+    return Row(
+      children: [
+        Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: const Color(0xFFE2E8F0),
+            ),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(7),
+            child: Image.asset(
+              'assets/images/app_icon.png',
+              width: 26,
+              height: 26,
+              errorBuilder: (_, __, ___) => const Icon(
+                Icons.radar,
+                color: Color(0xFF0D9488),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 10),
+        const Expanded(
+          child: Text(
+            'IP Geolocation',
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
+              color: Color(0xFF0F172A),
+            ),
+          ),
+        ),
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 220),
+          child: isStreaming && result != null
+              ? _StreamingProgressPill(
+                  key: const ValueKey('streaming-pill'),
+                  completed: result.completedProviders,
+                  total: result.totalProviders,
+                )
+              : const SizedBox.shrink(
+                  key: ValueKey('streaming-done'),
+                ),
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          onPressed: showSkeleton
+              ? null
+              : () => _runLookup(customIp: _activeTargetIp),
+          icon: const Icon(
+            Icons.refresh,
+            color: Color(0xFF334155),
+          ),
+          tooltip: 'Refresh',
+        ),
+        IconButton(
+          visualDensity: VisualDensity.compact,
+          onPressed: () {
+            setState(() => _showSearch = !_showSearch);
+          },
+          icon: Icon(
+            _showSearch ? Icons.close : Icons.search,
+            color: const Color(0xFF334155),
+          ),
+          tooltip: _showSearch ? 'Close Search' : 'Lookup IP',
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSingleColumnBody({
+    required LayoutTier tier,
+    required double maxHeight,
+    required TierMetrics metrics,
+    required bool showSkeleton,
+    required bool isStreaming,
+    required LookupResult? result,
+  }) {
+    final skeletonLayout = tier == LayoutTier.medium
+        ? SkeletonLayout.mediumStacked
+        : SkeletonLayout.stacked;
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: metrics.maxWidth),
+        child: Container(
+          constraints: BoxConstraints(
+            minHeight: maxHeight,
+          ),
+          color: const Color(0xFFF8FAFC),
+          child: RefreshIndicator(
+            color: const Color(0xFF0D9488),
+            backgroundColor: Colors.white,
+            onRefresh: () => _runLookup(customIp: _activeTargetIp),
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.all(metrics.outerPadding),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildHeader(
+                    isStreaming: isStreaming,
+                    showSkeleton: showSkeleton,
+                    result: result,
+                  ),
+                  if (_showSearch) ...[
+                    const SizedBox(height: 10),
+                    _buildSearchBar(),
+                  ],
+                  const SizedBox(height: 14),
+                  if (showSkeleton)
+                    SkeletonLoadingView(
+                      key: const ValueKey('skeleton'),
+                      layout: skeletonLayout,
+                    )
+                  else ...[
+                    _buildMinimalSummary(result!, tier),
+                    const SizedBox(height: 14),
+                    _buildLocationCards(result, tier),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildExpandedBody({
+    required double maxHeight,
+    required TierMetrics metrics,
+    required bool showSkeleton,
+    required bool isStreaming,
+    required LookupResult? result,
+  }) {
+    final unavailableCard =
+        (!showSkeleton && result != null) ? _buildUnavailableCard(result) : null;
+
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: metrics.maxWidth),
+        child: Container(
+          height: maxHeight,
+          color: const Color(0xFFF8FAFC),
+          padding: EdgeInsets.fromLTRB(
+            metrics.outerPadding,
+            metrics.outerPadding,
+            metrics.outerPadding,
+            0,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildHeader(
+                isStreaming: isStreaming,
+                showSkeleton: showSkeleton,
+                result: result,
+              ),
+              const SizedBox(height: 14),
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(
+                      width: TierMetrics.sidePaneWidth,
+                      child: SingleChildScrollView(
+                        key: const PageStorageKey<String>('pane:insight'),
+                        controller: _insightScrollController,
+                        padding: EdgeInsets.only(bottom: metrics.outerPadding),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_showSearch) ...[
+                              _buildSearchBar(),
+                              const SizedBox(height: 12),
+                            ],
+                            if (showSkeleton)
+                              const SkeletonLoadingView(
+                                key: ValueKey('skeleton-summary'),
+                                layout: SkeletonLayout.summaryOnly,
+                              )
+                            else ...[
+                              _buildMinimalSummary(result!, LayoutTier.expanded),
+                              if (unavailableCard != null) ...[
+                                const SizedBox(height: 12),
+                                unavailableCard,
+                              ],
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: TierMetrics.paneGap),
+                    Expanded(
+                      child: RefreshIndicator(
+                        color: const Color(0xFF0D9488),
+                        backgroundColor: Colors.white,
+                        onRefresh: () => _runLookup(customIp: _activeTargetIp),
+                        child: SingleChildScrollView(
+                          key: const PageStorageKey<String>('pane:map'),
+                          controller: _mapScrollController,
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.only(bottom: metrics.outerPadding),
+                          child: showSkeleton
+                              ? const SkeletonLoadingView(
+                                  key: ValueKey('skeleton-locations'),
+                                  layout: SkeletonLayout.locationsOnly,
+                                )
+                              : _buildLocationCards(
+                                  result!,
+                                  LayoutTier.expanded,
+                                  includeUnavailable: false,
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -691,7 +823,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     );
   }
 
-  Widget _buildMinimalSummary(LookupResult result) {
+  Widget _buildMinimalSummary(LookupResult result, LayoutTier tier) {
     final effectiveSelfIpv4 = result.selfIpv4 ?? _selfIpv4;
     final effectiveSelfIpv6 = result.selfIpv6 ?? _selfIpv6;
     final hasGroups = result.locationGroups.isNotEmpty;
@@ -712,46 +844,43 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         !IpGeoService.isPrivateOrReservedIp(result.detectedIp) &&
         (_verifyingLatency || result.verification != null);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        DetectedIpCard(
-          primaryIp: result.detectedIp,
-          selfIpv4: result.isCustomLookup ? null : effectiveSelfIpv4,
-          selfIpv6: result.isCustomLookup ? null : effectiveSelfIpv6,
-          isCustomLookup: result.isCustomLookup,
-          onSelectIp: (ip) => _runLookup(customIp: ip),
-          onCopy: (ip) => _copyToClipboard(ip, 'IP'),
-          onResetToSelf: result.isCustomLookup ? () => _runLookup() : null,
-        ),
-        const SizedBox(height: 10),
-        StatTile(
-          label: 'Geo Consensus',
-          value: result.consensusSummary,
-          icon: Icons.verified_user_outlined,
-          iconColor: const Color(0xFF059669),
-          iconBgColor: const Color(0xFFECFDF5),
-          iconBorderColor: const Color(0xFFD1FAE5),
-          confidence: confidence,
-          footer: canShowLatencyRow
-              ? LatencyStatusRow(
-                  isVerifying: _verifyingLatency,
-                  verification: result.verification,
-                  onVerify: () => _triggerLatencyVerification(
-                    result.detectedIp,
-                    result.locationGroups,
-                    result.lookupSeq,
-                    forceRefresh: true,
-                  ),
-                )
-              : null,
-          onTap: result.consensusSummary != 'Unavailable'
-              ? () => _copyToClipboard(result.consensusSummary, 'location')
-              : null,
-        ),
-        if (result.asnSummary != null) ...[
-          const SizedBox(height: 10),
-          StatTile(
+    final ipCard = DetectedIpCard(
+      primaryIp: result.detectedIp,
+      selfIpv4: result.isCustomLookup ? null : effectiveSelfIpv4,
+      selfIpv6: result.isCustomLookup ? null : effectiveSelfIpv6,
+      isCustomLookup: result.isCustomLookup,
+      onSelectIp: (ip) => _runLookup(customIp: ip),
+      onCopy: (ip) => _copyToClipboard(ip, 'IP'),
+      onResetToSelf: result.isCustomLookup ? () => _runLookup() : null,
+    );
+
+    final geoTile = StatTile(
+      label: 'Geo Consensus',
+      value: result.consensusSummary,
+      icon: Icons.verified_user_outlined,
+      iconColor: const Color(0xFF059669),
+      iconBgColor: const Color(0xFFECFDF5),
+      iconBorderColor: const Color(0xFFD1FAE5),
+      confidence: confidence,
+      footer: canShowLatencyRow
+          ? LatencyStatusRow(
+              isVerifying: _verifyingLatency,
+              verification: result.verification,
+              onVerify: () => _triggerLatencyVerification(
+                result.detectedIp,
+                result.locationGroups,
+                result.lookupSeq,
+                forceRefresh: true,
+              ),
+            )
+          : null,
+      onTap: result.consensusSummary != 'Unavailable'
+          ? () => _copyToClipboard(result.consensusSummary, 'location')
+          : null,
+    );
+
+    final asnTile = result.asnSummary != null
+        ? StatTile(
             label: 'ASN & Owner',
             value: result.asnSummary!,
             icon: Icons.router_outlined,
@@ -759,15 +888,74 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             iconBgColor: const Color(0xFFFFFBEB),
             iconBorderColor: const Color(0xFFFEF3C7),
             onTap: () => _copyToClipboard(result.asnSummary!, 'ASN'),
+          )
+        : null;
+
+    if (tier == LayoutTier.medium && asnTile != null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ipCard,
+          const SizedBox(height: 10),
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Expanded(flex: 3, child: geoTile),
+                const SizedBox(width: 10),
+                Expanded(flex: 2, child: asnTile),
+              ],
+            ),
           ),
+        ],
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ipCard,
+        const SizedBox(height: 10),
+        geoTile,
+        if (asnTile != null) ...[
+          const SizedBox(height: 10),
+          asnTile,
         ],
       ],
     );
   }
 
-  Widget _buildLocationCards(LookupResult result) {
+  Widget? _buildUnavailableCard(LookupResult result) {
+    if (result.failedProviders.isEmpty) return null;
+    return Card(
+      child: CollapsibleSection<ProviderEstimate>(
+        key: ValueKey('unavailable:${result.lookupSeq}'),
+        initiallyExpanded: result.isComplete && result.locationGroups.isEmpty,
+        leadingIcon: Icons.error_outline,
+        leadingColor: const Color(0xFFDC2626),
+        title: 'Unavailable (${result.failedProviders.length})',
+        items: result.failedProviders,
+        itemBuilder: (_, est) => ProviderRow(
+          icon: Icons.cancel_outlined,
+          iconColor: const Color(0xFFEF4444),
+          title: est.providerName,
+          subtitle: est.error ?? 'Unavailable',
+          subtitleColor: const Color(0xFFDC2626),
+          latencyMs: est.latencyMs,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLocationCards(
+    LookupResult result,
+    LayoutTier tier, {
+    bool includeUnavailable = true,
+  }) {
     final locationGroups = result.locationGroups;
-    final mapHeight = locationGroups.length == 1 ? 260.0 : 200.0;
+    final mapHeight = TierMetrics.of(tier).mapHeightFor(locationGroups.length);
+    final unavailableCard =
+        includeUnavailable ? _buildUnavailableCard(result) : null;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -798,27 +986,10 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
               tileProvider: widget.tileProvider,
               onOpenFullScreen: () => _openFullScreenMap(locationGroups[i]),
             ),
-            const SizedBox(height: 12),
+            if (includeUnavailable || i < locationGroups.length - 1)
+              const SizedBox(height: 12),
           ],
-        if (result.failedProviders.isNotEmpty)
-          Card(
-            child: CollapsibleSection<ProviderEstimate>(
-              key: ValueKey('unavailable:${result.lookupSeq}'),
-              initiallyExpanded: result.isComplete && locationGroups.isEmpty,
-              leadingIcon: Icons.error_outline,
-              leadingColor: const Color(0xFFDC2626),
-              title: 'Unavailable (${result.failedProviders.length})',
-              items: result.failedProviders,
-              itemBuilder: (_, est) => ProviderRow(
-                icon: Icons.cancel_outlined,
-                iconColor: const Color(0xFFEF4444),
-                title: est.providerName,
-                subtitle: est.error ?? 'Unavailable',
-                subtitleColor: const Color(0xFFDC2626),
-                latencyMs: est.latencyMs,
-              ),
-            ),
-          ),
+        if (unavailableCard != null) unavailableCard,
       ],
     );
   }
