@@ -1,7 +1,7 @@
 name: ip_geo_triangulator
 description: A cross-platform Flutter (Android & Web) application that geolocates an IP address by querying multiple independent IP geolocation providers and mapping consensus clusters.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.1+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -20,3 +20,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/images/app_icon.png

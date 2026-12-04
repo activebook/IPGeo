@@ -21,8 +21,13 @@ typedef LookupFn = Future<LookupResult> Function({
 
 class IpGeolocationApp extends StatelessWidget {
   final LookupFn? lookupFn;
+  final Duration splashDuration;
 
-  const IpGeolocationApp({super.key, this.lookupFn});
+  const IpGeolocationApp({
+    super.key,
+    this.lookupFn,
+    this.splashDuration = const Duration(milliseconds: 1100),
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -46,7 +51,10 @@ class IpGeolocationApp extends StatelessWidget {
           ),
         ),
       ),
-      home: IpGeolocationHomePage(lookupFn: lookupFn),
+      home: IpGeolocationHomePage(
+        lookupFn: lookupFn,
+        splashDuration: splashDuration,
+      ),
     );
   }
 }
@@ -1704,8 +1712,13 @@ class IpGeoService {
 
 class IpGeolocationHomePage extends StatefulWidget {
   final LookupFn? lookupFn;
+  final Duration splashDuration;
 
-  const IpGeolocationHomePage({super.key, this.lookupFn});
+  const IpGeolocationHomePage({
+    super.key,
+    this.lookupFn,
+    this.splashDuration = const Duration(milliseconds: 1100),
+  });
 
   @override
   State<IpGeolocationHomePage> createState() => _IpGeolocationHomePageState();
@@ -1714,6 +1727,9 @@ class IpGeolocationHomePage extends StatefulWidget {
 class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   final TextEditingController _ipController = TextEditingController();
 
+  late bool _showSplash;
+  bool _splashCountdownStarted = false;
+  Timer? _splashTimer;
   bool _showSearch = false;
   bool _loading = false;
   String? _inputError;
@@ -1725,11 +1741,32 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
   @override
   void initState() {
     super.initState();
+    _showSplash = widget.splashDuration > Duration.zero;
     _runLookup();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_showSplash && !_splashCountdownStarted) {
+      _splashCountdownStarted = true;
+      precacheImage(const AssetImage('assets/images/app_icon.png'), context)
+          .timeout(const Duration(milliseconds: 800), onTimeout: () {})
+          .catchError((_) {})
+          .whenComplete(() {
+        if (!mounted) return;
+        _splashTimer = Timer(widget.splashDuration, () {
+          if (mounted) {
+            setState(() => _showSplash = false);
+          }
+        });
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    _splashTimer?.cancel();
     _ipController.dispose();
     super.dispose();
   }
@@ -1837,70 +1874,101 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     final result = _result;
 
     return Scaffold(
-      body: SafeArea(
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            return Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 460),
-                child: Container(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  color: const Color(0xFF0B1120),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(Icons.radar, color: Color(0xFF38BDF8)),
-                            const SizedBox(width: 10),
-                            const Expanded(
-                              child: Text(
-                                'IP Geolocation',
-                                style: TextStyle(
-                                  fontSize: 18,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: () {
-                                setState(() => _showSearch = !_showSearch);
-                              },
-                              icon: Icon(
-                                _showSearch ? Icons.close : Icons.search,
-                              ),
-                              tooltip: _showSearch ? 'Close Search' : 'Lookup IP',
-                            ),
-                          ],
-                        ),
-                        if (_loading && result != null) ...[
-                          const SizedBox(height: 6),
-                          const ClipRRect(
-                            borderRadius: BorderRadius.all(Radius.circular(4)),
-                            child: LinearProgressIndicator(minHeight: 2.5),
+      body: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 350),
+        switchInCurve: Curves.easeOut,
+        switchOutCurve: Curves.easeIn,
+        child: _showSplash
+            ? const _SplashView(key: ValueKey('splash'))
+            : SafeArea(
+                key: const ValueKey('home'),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    return Align(
+                      alignment: Alignment.topCenter,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: Container(
+                          constraints: BoxConstraints(
+                            minHeight: constraints.maxHeight,
                           ),
-                        ],
-                        if (_showSearch) ...[
-                          const SizedBox(height: 10),
-                          _buildSearchBar(),
-                        ],
-                        const SizedBox(height: 14),
-                        if (result != null) ...[
-                          _buildMinimalSummary(result),
-                          const SizedBox(height: 14),
-                        ],
-                        _buildLocationCards(result),
-                      ],
-                    ),
-                  ),
+                          color: const Color(0xFF0B1120),
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                Row(
+                                  children: [
+                                    ClipRRect(
+                                      borderRadius: BorderRadius.circular(7),
+                                      child: Image.asset(
+                                        'assets/images/app_icon.png',
+                                        width: 26,
+                                        height: 26,
+                                        errorBuilder: (_, __, ___) =>
+                                            const Icon(
+                                          Icons.radar,
+                                          color: Color(0xFF38BDF8),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    const Expanded(
+                                      child: Text(
+                                        'IP Geolocation',
+                                        style: TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      onPressed: () {
+                                        setState(
+                                          () => _showSearch = !_showSearch,
+                                        );
+                                      },
+                                      icon: Icon(
+                                        _showSearch
+                                            ? Icons.close
+                                            : Icons.search,
+                                      ),
+                                      tooltip: _showSearch
+                                          ? 'Close Search'
+                                          : 'Lookup IP',
+                                    ),
+                                  ],
+                                ),
+                                if (_loading && result != null) ...[
+                                  const SizedBox(height: 6),
+                                  const ClipRRect(
+                                    borderRadius:
+                                        BorderRadius.all(Radius.circular(4)),
+                                    child: LinearProgressIndicator(
+                                      minHeight: 2.5,
+                                    ),
+                                  ),
+                                ],
+                                if (_showSearch) ...[
+                                  const SizedBox(height: 10),
+                                  _buildSearchBar(),
+                                ],
+                                const SizedBox(height: 14),
+                                if (result != null) ...[
+                                  _buildMinimalSummary(result),
+                                  const SizedBox(height: 14),
+                                ],
+                                _buildLocationCards(result),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
-            );
-          },
-        ),
       ),
     );
   }
@@ -2542,3 +2610,81 @@ class _StatTile extends StatelessWidget {
     );
   }
 }
+
+class _SplashView extends StatelessWidget {
+  const _SplashView({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      color: const Color(0xFF060A14),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 112,
+              height: 112,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(26),
+                boxShadow: [
+                  BoxShadow(
+                    color: const Color(0xFF38BDF8).withValues(alpha: 0.22),
+                    blurRadius: 32,
+                    spreadRadius: 2,
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: Image.asset(
+                  'assets/images/app_icon.png',
+                  fit: BoxFit.cover,
+                  gaplessPlayback: true,
+                  errorBuilder: (_, __, ___) => const ColoredBox(
+                    color: Color(0xFF1E293B),
+                    child: Icon(
+                      Icons.radar,
+                      size: 56,
+                      color: Color(0xFF38BDF8),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 22),
+            const Text(
+              'IPGeo',
+              style: TextStyle(
+                fontSize: 26,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.4,
+                color: Colors.white,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Multi-Provider IP Geolocation',
+              style: TextStyle(
+                fontSize: 13,
+                color: Colors.white60,
+              ),
+            ),
+            const SizedBox(height: 24),
+            const SizedBox(
+              width: 120,
+              child: ClipRRect(
+                borderRadius: BorderRadius.all(Radius.circular(4)),
+                child: LinearProgressIndicator(minHeight: 2.5),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+

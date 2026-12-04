@@ -452,6 +452,7 @@ void main() {
 
       await tester.pumpWidget(
         IpGeolocationApp(
+          splashDuration: Duration.zero,
           lookupFn: ({
             String? customIp,
             int lookupSeq = 0,
@@ -490,6 +491,77 @@ void main() {
         find.text('Invalid IP format. Enter a valid IPv4 or IPv6 address.'),
         findsOneWidget,
       );
+    });
+
+    testWidgets('shows centered IPGeo splash screen on open and transitions to home', (tester) async {
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: const Duration(milliseconds: 250),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async {
+            return LookupResult(
+              queriedTarget: 'My Public IP',
+              estimates: [
+                _estimate(
+                  providerName: 'ipwho.is',
+                  ip: '1.1.1.1',
+                  city: 'Sydney',
+                  region: 'New South Wales',
+                  country: 'Australia',
+                  asn: 'AS13335',
+                  isp: 'Cloudflare, Inc.',
+                  latitude: -33.8688,
+                  longitude: 151.2093,
+                ),
+              ],
+              locationGroups: [
+                LocationGroup(
+                  city: 'Sydney',
+                  region: 'New South Wales',
+                  country: 'Australia',
+                  displayLocation: 'Sydney, New South Wales, Australia',
+                  providers: [
+                    _estimate(
+                      providerName: 'ipwho.is',
+                      ip: '1.1.1.1',
+                      city: 'Sydney',
+                      region: 'New South Wales',
+                      country: 'Australia',
+                      asn: 'AS13335',
+                      isp: 'Cloudflare, Inc.',
+                      latitude: -33.8688,
+                      longitude: 151.2093,
+                    ),
+                  ],
+                ),
+              ],
+              failedProviders: const [],
+              consensusSummary: 'Sydney, New South Wales, Australia (1/1 agree)',
+              asnSummary: 'AS13335 · Cloudflare, Inc.',
+              detectedIp: '1.1.1.1',
+              lookupSeq: 1,
+            );
+          },
+        ),
+      );
+
+      await tester.pump();
+
+      expect(find.byKey(const ValueKey('splash')), findsOneWidget);
+      expect(find.text('IPGeo'), findsOneWidget);
+      expect(find.text('Multi-Provider IP Geolocation'), findsOneWidget);
+      expect(find.byType(Image), findsOneWidget);
+
+      await tester.pump(const Duration(milliseconds: 260));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('splash')), findsNothing);
+      expect(find.text('IP Geolocation'), findsOneWidget);
+      expect(find.text('1.1.1.1'), findsOneWidget);
     });
   });
 }
