@@ -50,7 +50,7 @@ This document covers the technical architecture, data sources, consensus algorit
 
 ## 3. Data Pipeline & Provider Integrations
 
-### Lookup Flow (`IpGeoService.lookup`)
+### Lookup Flow (`IpGeoService.lookupStream` & `IpGeoService.lookup`)
 
 1. **Input validation**:
    - Empty input triggers a local connection lookup.
@@ -59,13 +59,19 @@ This document covers the technical architecture, data sources, consensus algorit
    - Fires `https://api.ipify.org?format=json` (`3s` timeout) and `https://api6.ipify.org?format=json` (`1200ms` timeout) in parallel without inheriting stale IPs across network changes.
    - As soon as IPv4 resolves, all 10 providers launch immediately against `queryIp` while IPv6 discovery completes concurrently alongside them—avoiding stalls on IPv4-only networks that drop IPv6 packets.
    - All providers query the single active resolved IP (`selfIpv4 ?? selfIpv6 ?? ''`) so dual-stack connections never mix IPv4 and IPv6 coordinates in one lookup.
-3. **Parallel provider fan-out**: Fires all 10 provider requests concurrently via `Future.wait` with a per-provider `7s` timeout and stopwatch latency tracking.
+3. **Parallel provider fan-out & progressive streaming (`5s` cap)**:
+   - All 10 provider requests launch concurrently with a per-provider **`5s` timeout** (`_timeout = Duration(seconds: 5)`) and stopwatch latency tracking.
+   - `IpGeoService.lookupStream(...)` returns a `Stream<LookupResult>` backed by a `StreamController`, where each snapshot carries `completedProviders`, `totalProviders` (`10`), and `isComplete`.
+   - **Emission coalescing**:
+     - The **first valid estimate** emits immediately (`0 ms` debounce) so the UI leaves the skeleton state as soon as usable coordinates arrive.
+     - Subsequent provider arrivals are coalesced over a **`250 ms` window** (flushing immediately once all 10 providers and any concurrent IPv6 probe finish) to avoid excessive consensus recomputation and UI churn.
+   - `IpGeoService.lookup(...)` remains available as a `Future<LookupResult>` wrapper (`lookupStream(...).last`) for callers and tests that only need the final settled result.
 4. **Validation & error normalization**:
    - Coordinates are validated by `isValidGeoCoordinatePair` (rejecting `null`, `NaN`, `Infinity`, out-of-range values, and `(0.0, 0.0)` null-island placeholders).
    - Placeholder strings (`-`, `--`, `nil`, `null`, `n/a`, `unknown`) are stripped by `IpGeoService.cleanString`.
    - Nested JSON objects are coerced safely (`_asMap`) so unexpected upstream types never raise `TypeError`.
    - Both network exceptions and upstream JSON errors are sanitized via `IpGeoService.formatError` (mapping `TimeoutException` to `Request timed out` and stripping exception prefixes and raw URIs).
-5. **Cancellation & race-condition safety**: Any superseded or disposed lookup closes the previous `http.Client` immediately and guards UI state updates with monotonically increasing `_lookupSeq`.
+5. **Cancellation & race-condition safety**: Any superseded or disposed lookup cancels the active `StreamSubscription<LookupResult>`, closes the previous `http.Client` immediately, and guards UI state updates with monotonically increasing `_lookupSeq`.
 
 ### Geolocation Providers
 
@@ -105,8 +111,10 @@ This document covers the technical architecture, data sources, consensus algorit
 
 ## 5. Rendering & Performance Notes
 
-- **Map Layer Isolation**: Inline `FlutterMap` instances are wrapped in `RepaintBoundary` + `ClipRect` instead of `Card(clipBehavior: Clip.antiAlias)`, preventing raster tile re-clipping when adjacent widgets animate.
-- **Custom Collapsible Sections (`CollapsibleSection`)**: Replaces Material `ExpansionTile` with a lightweight `SizeTransition` (`150ms`, `Curves.easeOutCubic`) and a `RepaintBoundary`-cached body keyed on list identity, avoiding unnecessary rebuilds on unrelated parent state updates.
+- **Map Layer Isolation & Streaming Stability**:
+  - Inline `FlutterMap` instances are wrapped in `RepaintBoundary` + `ClipRect` instead of `Card(clipBehavior: Clip.antiAlias)`, preventing raster tile re-clipping when adjacent widgets animate.
+  - `FlutterMap` is keyed per cluster (`ValueKey('$lookupSeq:$detectedIp:${group.displayLocation}')`) rather than by the full provider coordinate list so streaming marker arrivals update `MarkerLayer` in place without remounting the map or reloading tiles; camera bounds adjust smoothly via `MapController` only when new pins expand bounds.
+- **Custom Collapsible Sections (`CollapsibleSection`)**: Replaces Material `ExpansionTile` with a lightweight `SizeTransition` (`150ms`, `Curves.easeOutCubic`) and a `RepaintBoundary`-cached body keyed on list identity, preserving expand/collapse state across streaming updates while refreshing rows cleanly when `items` changes.
 - **Web Boot Splash Removal**: A `flutter-first-frame` listener in `web/index.html` removes `#boot-splash` from the DOM once Flutter paints its first frame.
 - **Shimmer Skeleton (`SkeletonLoadingView`)**: Driven by a single `AnimationController` (`1350ms` repeat) updating linear gradients across lightweight placeholder containers.
 
