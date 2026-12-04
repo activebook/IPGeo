@@ -1729,6 +1729,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
 
   late bool _showSplash;
   bool _splashCountdownStarted = false;
+  bool _splashIconReady = false;
   Timer? _splashTimer;
   bool _showSearch = false;
   bool _loading = false;
@@ -1751,10 +1752,11 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     if (_showSplash && !_splashCountdownStarted) {
       _splashCountdownStarted = true;
       precacheImage(const AssetImage('assets/images/app_icon.png'), context)
-          .timeout(const Duration(milliseconds: 800), onTimeout: () {})
+          .timeout(const Duration(milliseconds: 2500), onTimeout: () {})
           .catchError((_) {})
           .whenComplete(() {
         if (!mounted) return;
+        setState(() => _splashIconReady = true);
         _splashTimer = Timer(widget.splashDuration, () {
           if (mounted) {
             setState(() => _showSplash = false);
@@ -1879,7 +1881,10 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         switchInCurve: Curves.easeOut,
         switchOutCurve: Curves.easeIn,
         child: _showSplash
-            ? const _SplashView(key: ValueKey('splash'))
+            ? _SplashView(
+                key: const ValueKey('splash'),
+                iconReady: _splashIconReady,
+              )
             : SafeArea(
                 key: const ValueKey('home'),
                 child: LayoutBuilder(
@@ -1940,26 +1945,20 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                                     ),
                                   ],
                                 ),
-                                if (_loading && result != null) ...[
-                                  const SizedBox(height: 6),
-                                  const ClipRRect(
-                                    borderRadius:
-                                        BorderRadius.all(Radius.circular(4)),
-                                    child: LinearProgressIndicator(
-                                      minHeight: 2.5,
-                                    ),
-                                  ),
-                                ],
                                 if (_showSearch) ...[
                                   const SizedBox(height: 10),
                                   _buildSearchBar(),
                                 ],
                                 const SizedBox(height: 14),
-                                if (result != null) ...[
+                                if (_loading || result == null)
+                                  const _SkeletonLoadingView(
+                                    key: ValueKey('skeleton'),
+                                  )
+                                else ...[
                                   _buildMinimalSummary(result),
                                   const SizedBox(height: 14),
+                                  _buildLocationCards(result),
                                 ],
-                                _buildLocationCards(result),
                               ],
                             ),
                           ),
@@ -1990,7 +1989,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                   keyboardType: TextInputType.visiblePassword,
                   textInputAction: TextInputAction.search,
                   decoration: InputDecoration(
-                    hintText: 'Enter IPv4 or IPv6 (blank = my IP)',
+                    hintText: 'Enter IPv4 or IPv6 (blank = Local)',
                     errorText: _inputError,
                     errorMaxLines: 2,
                     prefixIcon: const Icon(Icons.public),
@@ -2017,7 +2016,14 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             Row(
               children: [
                 Expanded(
-                  child: OutlinedButton.icon(
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF065F46),
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor:
+                          const Color(0xFF064E3B).withValues(alpha: 0.45),
+                      disabledForegroundColor: Colors.white54,
+                    ),
                     onPressed: _loading
                         ? null
                         : () {
@@ -2025,25 +2031,18 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                             setState(() => _showSearch = false);
                             _runLookup();
                           },
-                    icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('My IP'),
+                    icon: const Icon(Icons.my_location, size: 18),
+                    label: const Text('Local'),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  flex: 2,
                   child: FilledButton.icon(
                     onPressed: _loading
                         ? null
                         : () => _runLookup(customIp: _ipController.text),
-                    icon: _loading
-                        ? const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.search, size: 18),
-                    label: Text(_loading ? 'Looking up...' : 'Lookup'),
+                    icon: const Icon(Icons.search, size: 18),
+                    label: const Text('Lookup'),
                   ),
                 ),
               ],
@@ -2486,7 +2485,7 @@ class _DetectedIpCard extends StatelessWidget {
                   ),
                   onPressed: onResetToSelf,
                   icon: const Icon(Icons.my_location, size: 14),
-                  label: const Text('My IP', style: TextStyle(fontSize: 11)),
+                  label: const Text('Local', style: TextStyle(fontSize: 11)),
                 ),
             ],
           ),
@@ -2612,7 +2611,9 @@ class _StatTile extends StatelessWidget {
 }
 
 class _SplashView extends StatelessWidget {
-  const _SplashView({super.key});
+  final bool iconReady;
+
+  const _SplashView({super.key, this.iconReady = true});
 
   @override
   Widget build(BuildContext context) {
@@ -2624,32 +2625,35 @@ class _SplashView extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 112,
-              height: 112,
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(26),
-                boxShadow: [
-                  BoxShadow(
-                    color: const Color(0xFF38BDF8).withValues(alpha: 0.22),
-                    blurRadius: 32,
-                    spreadRadius: 2,
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(26),
-                child: Image.asset(
-                  'assets/images/app_icon.png',
-                  fit: BoxFit.cover,
-                  gaplessPlayback: true,
-                  errorBuilder: (_, __, ___) => const ColoredBox(
-                    color: Color(0xFF1E293B),
-                    child: Icon(
-                      Icons.radar,
-                      size: 56,
-                      color: Color(0xFF38BDF8),
+            AnimatedOpacity(
+              duration: const Duration(milliseconds: 180),
+              opacity: iconReady ? 1.0 : 0.0,
+              child: Container(
+                width: 112,
+                height: 112,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(26),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFF38BDF8).withValues(alpha: 0.22),
+                      blurRadius: 32,
+                      spreadRadius: 2,
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(26),
+                  child: Image.asset(
+                    'assets/images/app_icon.png',
+                    fit: BoxFit.cover,
+                    gaplessPlayback: true,
+                    errorBuilder: (_, __, ___) => const ColoredBox(
+                      color: Color(0xFF1E293B),
+                      child: Icon(
+                        Icons.radar,
+                        size: 56,
+                        color: Color(0xFF38BDF8),
+                      ),
                     ),
                   ),
                 ),
@@ -2665,15 +2669,7 @@ class _SplashView extends StatelessWidget {
                 color: Colors.white,
               ),
             ),
-            const SizedBox(height: 6),
-            const Text(
-              'Multi-Provider IP Geolocation',
-              style: TextStyle(
-                fontSize: 13,
-                color: Colors.white60,
-              ),
-            ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             const SizedBox(
               width: 120,
               child: ClipRRect(
@@ -2682,6 +2678,237 @@ class _SplashView extends StatelessWidget {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SkeletonLoadingView extends StatefulWidget {
+  const _SkeletonLoadingView({super.key});
+
+  @override
+  State<_SkeletonLoadingView> createState() => _SkeletonLoadingViewState();
+}
+
+class _SkeletonLoadingViewState extends State<_SkeletonLoadingView>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1350),
+    )..repeat();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, _) {
+        final t = _controller.value;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildDetectedIpSkeleton(t),
+            const SizedBox(height: 10),
+            _buildStatTileSkeleton(t, labelWidth: 92, valueWidth: 220),
+            const SizedBox(height: 10),
+            _buildStatTileSkeleton(t, labelWidth: 84, valueWidth: 180),
+            const SizedBox(height: 14),
+            _buildLocationCardSkeleton(t),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildDetectedIpSkeleton(double t) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _ShimmerBox(t: t, width: 16, height: 16, radius: 4),
+              const SizedBox(width: 8),
+              _ShimmerBox(t: t, width: 72, height: 10, radius: 5),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            decoration: BoxDecoration(
+              color: const Color(0xFF0F172A),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF334155)),
+            ),
+            child: Row(
+              children: [
+                _ShimmerBox(t: t, width: 34, height: 18, radius: 6),
+                const Spacer(),
+                _ShimmerBox(t: t, width: 128, height: 14, radius: 6),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStatTileSkeleton(
+    double t, {
+    required double labelWidth,
+    required double valueWidth,
+  }) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E293B),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF334155)),
+      ),
+      child: Row(
+        children: [
+          _ShimmerBox(t: t, width: 18, height: 18, radius: 6),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _ShimmerBox(t: t, width: labelWidth, height: 10, radius: 5),
+                const SizedBox(height: 6),
+                _ShimmerBox(t: t, width: valueWidth, height: 14, radius: 6),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLocationCardSkeleton(double t) {
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+            child: Row(
+              children: [
+                _ShimmerBox(t: t, width: 10, height: 10, radius: 5),
+                const SizedBox(width: 8),
+                _ShimmerBox(t: t, width: 190, height: 13, radius: 6),
+              ],
+            ),
+          ),
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              _ShimmerBox(
+                t: t,
+                width: double.infinity,
+                height: 240,
+                radius: 0,
+                baseColor: const Color(0xFF0F172A),
+                highlightColor: const Color(0xFF1E293B),
+              ),
+              Icon(
+                Icons.map_outlined,
+                size: 44,
+                color: const Color(0xFF38BDF8).withValues(alpha: 0.25),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            child: _ShimmerBox(t: t, width: 104, height: 12, radius: 6),
+          ),
+          for (var i = 0; i < 4; i++)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Row(
+                children: [
+                  _ShimmerBox(t: t, width: 18, height: 18, radius: 9),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _ShimmerBox(
+                          t: t,
+                          width: 90 + (i % 3) * 20,
+                          height: 12,
+                          radius: 6,
+                        ),
+                        const SizedBox(height: 6),
+                        _ShimmerBox(t: t, width: 140, height: 10, radius: 5),
+                        const SizedBox(height: 4),
+                        _ShimmerBox(t: t, width: 165, height: 10, radius: 5),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  _ShimmerBox(t: t, width: 42, height: 11, radius: 5),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ShimmerBox extends StatelessWidget {
+  final double t;
+  final double width;
+  final double height;
+  final double radius;
+  final Color baseColor;
+  final Color highlightColor;
+
+  const _ShimmerBox({
+    required this.t,
+    required this.width,
+    required this.height,
+    this.radius = 6,
+    this.baseColor = const Color(0xFF283548),
+    this.highlightColor = const Color(0xFF3E506B),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final slide = (t * 3.0) - 1.5;
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: LinearGradient(
+          begin: Alignment(slide - 1.0, -0.2),
+          end: Alignment(slide + 1.0, 0.2),
+          colors: [
+            baseColor,
+            highlightColor,
+            baseColor,
+          ],
+          stops: const [0.1, 0.5, 0.9],
         ),
       ),
     );

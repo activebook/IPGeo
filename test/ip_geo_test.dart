@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 // ignore: deprecated_member_use
@@ -553,7 +554,7 @@ void main() {
 
       expect(find.byKey(const ValueKey('splash')), findsOneWidget);
       expect(find.text('IPGeo'), findsOneWidget);
-      expect(find.text('Multi-Provider IP Geolocation'), findsOneWidget);
+      expect(find.text('Multi-Provider IP Geolocation'), findsNothing);
       expect(find.byType(Image), findsOneWidget);
 
       await tester.pump(const Duration(milliseconds: 260));
@@ -562,6 +563,91 @@ void main() {
       expect(find.byKey(const ValueKey('splash')), findsNothing);
       expect(find.text('IP Geolocation'), findsOneWidget);
       expect(find.text('1.1.1.1'), findsOneWidget);
+    });
+
+    testWidgets('shows shimmering skeleton screen while loading and renders equal-width Local & Lookup buttons', (tester) async {
+      final completer = Completer<LookupResult>();
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) =>
+              completer.future,
+        ),
+      );
+      await tester.pump();
+
+      // Shimmer skeleton replaces spinning loader while lookup is in flight
+      expect(find.byKey(const ValueKey('skeleton')), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+
+      // Open search bar and verify Local + Lookup equal widths
+      await tester.tap(find.byTooltip('Lookup IP'));
+      await tester.pump();
+
+      final localFinder = find.widgetWithText(FilledButton, 'Local');
+      final lookupFinder = find.widgetWithText(FilledButton, 'Lookup');
+      expect(localFinder, findsOneWidget);
+      expect(lookupFinder, findsOneWidget);
+      expect(
+        tester.getSize(localFinder).width,
+        closeTo(tester.getSize(lookupFinder).width, 0.5),
+      );
+
+      // Complete lookup and confirm skeleton disappears cleanly
+      completer.complete(
+        LookupResult(
+          queriedTarget: 'My Public IP',
+          estimates: [
+            _estimate(
+              providerName: 'ipwho.is',
+              ip: '8.8.8.8',
+              city: 'Mountain View',
+              region: 'California',
+              country: 'United States',
+              asn: 'AS15169',
+              isp: 'Google LLC',
+              latitude: 37.3861,
+              longitude: -122.0839,
+            ),
+          ],
+          locationGroups: [
+            LocationGroup(
+              city: 'Mountain View',
+              region: 'California',
+              country: 'United States',
+              displayLocation: 'Mountain View, California, United States',
+              providers: [
+                _estimate(
+                  providerName: 'ipwho.is',
+                  ip: '8.8.8.8',
+                  city: 'Mountain View',
+                  region: 'California',
+                  country: 'United States',
+                  asn: 'AS15169',
+                  isp: 'Google LLC',
+                  latitude: 37.3861,
+                  longitude: -122.0839,
+                ),
+              ],
+            ),
+          ],
+          failedProviders: const [],
+          consensusSummary: 'Mountain View, California, United States (1/1 agree)',
+          asnSummary: 'AS15169 · Google LLC',
+          detectedIp: '8.8.8.8',
+          lookupSeq: 1,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('skeleton')), findsNothing);
+      expect(find.text('AS15169 · Google LLC'), findsWidgets);
     });
   });
 }
