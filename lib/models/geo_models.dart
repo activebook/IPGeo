@@ -30,19 +30,70 @@ enum LatencyOutcome {
   failed,
 }
 
-enum ProbeMethod { icmp, tcp443, tcp80, traceroute }
+enum ProbeMethod { icmp, tcp443, tcp80, traceroute, mtr }
+
+enum EvidencePlane { activeRtt, ripeIpMap, bgpRouting, dbConsensus }
+
+enum ProbeSource { globalping, checkHost }
+
+class AdjudicationSignal {
+  final EvidencePlane plane;
+  final String source;
+  final String summary;
+  final double score;
+  final int? targetGroupIndex;
+  final bool supportsAnycast;
+
+  const AdjudicationSignal({
+    required this.plane,
+    required this.source,
+    required this.summary,
+    this.score = 0.0,
+    this.targetGroupIndex,
+    this.supportsAnycast = false,
+  });
+}
+
+class DiscoveredLocation {
+  final String city;
+  final String country;
+  final LatLng latLng;
+  final double minRttMs;
+  final List<String> corroboratedBy;
+
+  const DiscoveredLocation({
+    required this.city,
+    required this.country,
+    required this.latLng,
+    required this.minRttMs,
+    this.corroboratedBy = const [],
+  });
+
+  String get displayLabel {
+    final c = city.trim();
+    final co = country.trim();
+    if (c.isNotEmpty && co.isNotEmpty) return '$c, $co';
+    if (c.isNotEmpty) return c;
+    if (co.isNotEmpty) return co;
+    return '${latLng.latitude.toStringAsFixed(2)}, ${latLng.longitude.toStringAsFixed(2)}';
+  }
+}
 
 class ProbeEvidence {
   final String city;
   final String country;
   final double minRttMs;
   final double? distanceKm;
+  final ProbeSource? source;
+  final String? detail;
 
   const ProbeEvidence({
     required this.city,
     required this.country,
     required this.minRttMs,
     this.distanceKm,
+    this.source,
+    this.detail,
   });
 
   String get locationLabel {
@@ -65,6 +116,12 @@ class LatencyVerification {
   final bool pingBlocked;
   final DateTime? rateLimitResetAt;
   final ProbeMethod? probeMethod;
+  final List<AdjudicationSignal> signals;
+  final String? routedPrefix;
+  final String? originAsn;
+  final DiscoveredLocation? discoveredLocation;
+  final ConsensusConfidence? confidenceOverride;
+  final Set<ProbeSource> probeSources;
 
   const LatencyVerification({
     required this.ip,
@@ -77,8 +134,16 @@ class LatencyVerification {
     this.pingBlocked = false,
     this.rateLimitResetAt,
     this.probeMethod,
+    this.signals = const [],
+    this.routedPrefix,
+    this.originAsn,
+    this.discoveredLocation,
+    this.confidenceOverride,
+    this.probeSources = const {},
   });
 }
+
+typedef AdjudicationReport = LatencyVerification;
 
 typedef LookupFn = Future<LookupResult> Function({
   String? customIp,

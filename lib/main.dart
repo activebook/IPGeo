@@ -11,6 +11,12 @@ import 'models/geo_models.dart';
 import 'ui/home_page.dart';
 
 export 'models/geo_models.dart';
+export 'services/adjudication/active_probe_models.dart';
+export 'services/adjudication/bgp_routing_client.dart';
+export 'services/adjudication/check_host_client.dart';
+export 'services/adjudication/globalping_probe_client.dart';
+export 'services/adjudication/multi_plane_adjudicator.dart';
+export 'services/adjudication/ripe_ipmap_client.dart';
 export 'services/ip_geo_service.dart';
 export 'services/latency_verifier.dart';
 export 'services/location_consensus.dart';

@@ -366,7 +366,7 @@ class _ConfidenceDot extends StatelessWidget {
   }
 }
 
-class LatencyStatusRow extends StatelessWidget {
+class LatencyStatusRow extends StatefulWidget {
   final bool isVerifying;
   final LatencyVerification? verification;
   final VoidCallback? onVerify;
@@ -377,6 +377,22 @@ class LatencyStatusRow extends StatelessWidget {
     required this.verification,
     required this.onVerify,
   });
+
+  @override
+  State<LatencyStatusRow> createState() => _LatencyStatusRowState();
+}
+
+class _LatencyStatusRowState extends State<LatencyStatusRow> {
+  bool _expanded = false;
+
+  @override
+  void didUpdateWidget(covariant LatencyStatusRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.verification?.ip != widget.verification?.ip ||
+        widget.isVerifying) {
+      _expanded = false;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -390,7 +406,7 @@ class LatencyStatusRow extends StatelessWidget {
   }
 
   Widget _buildChild() {
-    if (isVerifying) {
+    if (widget.isVerifying) {
       return const Align(
         key: ValueKey('verifying'),
         alignment: Alignment.centerLeft,
@@ -398,11 +414,43 @@ class LatencyStatusRow extends StatelessWidget {
       );
     }
 
-    final v = verification;
+    final v = widget.verification;
     if (v == null) {
       return const SizedBox.shrink(key: ValueKey('idle'));
     }
 
+    final primary = _buildPrimaryRow(v);
+    final hasExtra = v.signals.isNotEmpty ||
+        v.discoveredLocation != null ||
+        v.routedPrefix != null;
+
+    if (!hasExtra) {
+      return primary;
+    }
+
+    return Column(
+      key: ValueKey('multi-${v.ip}-${v.outcome.name}-${v.signals.length}'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        primary,
+        if (v.discoveredLocation != null) ...[
+          const SizedBox(height: 6),
+          _DiscoveredLocationBanner(location: v.discoveredLocation!),
+        ],
+        if (v.signals.isNotEmpty || v.routedPrefix != null) ...[
+          const SizedBox(height: 6),
+          _buildEvidenceStrip(v),
+          if (_expanded) ...[
+            const SizedBox(height: 6),
+            _buildEvidenceDetails(v),
+          ],
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPrimaryRow(LatencyVerification v) {
     switch (v.outcome) {
       case LatencyOutcome.verified:
         final best = v.bestEvidence;
@@ -436,9 +484,19 @@ class LatencyStatusRow extends StatelessWidget {
         );
       case LatencyOutcome.likely:
         final best = v.bestEvidence;
-        final text = best != null
-            ? 'Likely · ${best.locationLabel} probe ${best.minRttMs.toStringAsFixed(1)} ms'
-            : 'Likely';
+        String text;
+        if (best != null) {
+          text =
+              'Likely · ${best.locationLabel} probe ${best.minRttMs.toStringAsFixed(1)} ms';
+        } else if (v.signals.isNotEmpty) {
+          final sources = <String>[];
+          for (final s in v.signals) {
+            if (!sources.contains(s.source)) sources.add(s.source);
+          }
+          text = 'Likely · ${sources.take(3).join(' + ')}';
+        } else {
+          text = 'Likely';
+        }
         return Row(
           key: ValueKey('likely-${best?.locationLabel}-${best?.minRttMs}'),
           children: [
@@ -524,12 +582,192 @@ class LatencyStatusRow extends StatelessWidget {
                   fontWeight: FontWeight.w600,
                 ),
               ),
-              onPressed: onVerify,
+              onPressed: widget.onVerify,
               child: const Text('Retry'),
             ),
           ],
         );
     }
+  }
+
+  Widget _buildEvidenceStrip(LatencyVerification v) {
+    final labels = <String>[];
+    for (final s in v.signals) {
+      if (!labels.contains(s.source)) labels.add(s.source);
+    }
+    if (labels.isEmpty && v.routedPrefix != null) {
+      labels.add('BGP');
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Wrap(
+            spacing: 5,
+            runSpacing: 4,
+            children: [
+              for (final label in labels.take(4)) _EvidenceChip(label: label),
+            ],
+          ),
+        ),
+        InkWell(
+          key: const ValueKey('evidence-details-toggle'),
+          borderRadius: BorderRadius.circular(6),
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  _expanded ? 'Hide' : 'Details',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F766E),
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  _expanded
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded,
+                  size: 14,
+                  color: const Color(0xFF0F766E),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEvidenceDetails(LatencyVerification v) {
+    final bgpLineParts = <String>[
+      if (v.routedPrefix != null) 'Prefix ${v.routedPrefix}',
+      if (v.originAsn != null) v.originAsn!,
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (bgpLineParts.isNotEmpty) ...[
+            Text(
+              bgpLineParts.join(' · '),
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF334155),
+              ),
+            ),
+            if (v.signals.isNotEmpty) const SizedBox(height: 4),
+          ],
+          for (var i = 0; i < v.signals.length; i++) ...[
+            if (i > 0) const SizedBox(height: 3),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '${v.signals[i].source}: ',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF0F766E),
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    v.signals[i].summary,
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFF475569),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _EvidenceChip extends StatelessWidget {
+  final String label;
+
+  const _EvidenceChip({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF1F5F9),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: const Color(0xFFE2E8F0)),
+      ),
+      child: Text(
+        label,
+        style: const TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+          color: Color(0xFF475569),
+        ),
+      ),
+    );
+  }
+}
+
+class _DiscoveredLocationBanner extends StatelessWidget {
+  final DiscoveredLocation location;
+
+  const _DiscoveredLocationBanner({required this.location});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0FDFA),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFCCFBF1)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.explore_outlined,
+              size: 13,
+              color: Color(0xFF0F766E),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              'Probes locate near ${location.displayLabel} (${location.minRttMs.toStringAsFixed(1)} ms) — DBs may be stale',
+              style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                color: Color(0xFF0F766E),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }
 

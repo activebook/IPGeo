@@ -29,10 +29,17 @@ This document covers the technical architecture, data sources, consensus algorit
 │   ├── main.dart                    # Application entry, MaterialApp theme, public exports
 │   ├── models/geo_models.dart       # Core models, validation helpers, circular centroid math, constants
 │   ├── services/
+│   │   ├── adjudication/            # v1.0.14 4-plane parallel adjudication (Globalping + Check-Host + IPmap + BGP)
+│   │   │   ├── active_probe_models.dart
+│   │   │   ├── bgp_routing_client.dart
+│   │   │   ├── check_host_client.dart
+│   │   │   ├── globalping_probe_client.dart
+│   │   │   ├── multi_plane_adjudicator.dart
+│   │   │   └── ripe_ipmap_client.dart
 │   │   ├── ip_geo_service.dart      # IP/CIDR checks, parallel IPv4/IPv6 + 10/11-provider fetcher, ASN/error normalization
 │   │   ├── location_consensus.dart  # Unicode location normalization, alias resolution, proximity grouping, weighted ranking
 │   │   ├── provider_profiles.dart   # Provider trust tiers, weights, platform availability (single source of truth)
-│   │   └── latency_verifier.dart    # Globalping RTT measurements + speed-of-light cluster verification
+│   │   └── latency_verifier.dart    # Legacy single-engine Globalping verifier (preserved for backward-compatible tests)
 │   └── ui/
 │       ├── home_page.dart           # Main state, request cancellation, pull/tap refresh, clipboard actions, tier-aware layout
 │       ├── responsive.dart          # LayoutTier enum, breakpoints, per-tier container/map metrics (pure, unit-tested)
@@ -40,9 +47,12 @@ This document covers the technical architecture, data sources, consensus algorit
 │           ├── cluster_map_card.dart      # RepaintBoundary-isolated inline & full-screen map views
 │           ├── collapsible_section.dart   # Cached-body animated accordion & compact provider rows
 │           ├── splash_and_skeleton.dart   # Branded splash view & diagonal shimmer skeleton screen
-│           └── summary_cards.dart         # Dual-stack IP switcher card & semantic metric tiles
-├── test/ip_geo_test.dart            # Unit tests (10 providers, consensus, antimeridian, private IPs) & widget tests
+│           └── summary_cards.dart         # Dual-stack IP switcher card, metric tiles, multi-plane evidence footer
+├── test/
+│   ├── ip_geo_test.dart             # Core unit & responsive/streaming/consensus widget tests
+│   └── adjudication_test.dart       # Check-Host, RIPE IPmap, BGP/Geofeed/PeeringDB, 5 real-IP walkthrough & UI tests
 ├── web/                             # Web entrypoint (with boot-splash teardown), PWA manifest, favicons, icons
+├── ALGO.md                          # Multi-plane 4-plane parallel adjudication algorithm specification (v1.0.14)
 ├── DESIGN.md                        # Product & visual design specification
 ├── TECH.md                          # Technical architecture & engineering reference (this file)
 ├── LICENSE                          # MIT License
@@ -348,23 +358,12 @@ Motivation and UX: see DESIGN §7. Implementation contract:
    ```dart
    enum ClusterVerdict { unknown, verified, likely, plausible, ruledOut, anycast }
    enum LatencyOutcome { verified, likely, inconclusive, anycast, rateLimited, failed }
-   enum ProbeMethod { icmp, tcp443, tcp80, traceroute }
-
-   class LatencyVerification {
-     final String ip;
-     final LatencyOutcome outcome;
-     final Map<int, ClusterVerdict> verdictsByGroupIndex;
-     final Map<int, ProbeEvidence> evidenceByGroupIndex;
-     final ProbeEvidence? bestEvidence;
-     final int ruledOutCount;
-     final DateTime measuredAt;
-     final bool pingBlocked;
-     final DateTime? rateLimitResetAt;
-     final ProbeMethod? probeMethod;
-   }
+   enum ProbeMethod { icmp, tcp443, tcp80, traceroute, mtr }
+   enum EvidencePlane { activeRtt, ripeIpMap, bgpRouting, dbConsensus }
+   enum ProbeSource { globalping, checkHost }
    ```
-   `home_page.dart` applies verdicts via `LocationGroup.copyWith` (falling back to `verification.bestEvidence` when `verdict == ClusterVerdict.verified || verdict == ClusterVerdict.likely`), re-runs `LocationConsensus.rank` + `summarize`, passes `likely: isLikely` into `LocationConsensus.confidence`, and `setState`s the new result. Keep `ClusterMapCard` keys stable via `group.originIndex`.
-8. **Errors & Cancellation**: unchanged (`429` → `rateLimited` with Retry; network/timeout/5xx → `failed`; `_verifySeq` + closing `http.Client`; optional `LatencyVerifyFn` injection).
+   > **v1.0.14 Upgrade (`MultiPlaneAdjudicator`)**: `home_page.dart` now delegates conflict (`> 500 km`) and low-confidence (`share < 50%` or tie) verification to `MultiPlaneAdjudicator` (`lib/services/adjudication/`), which runs **Globalping + Check-Host.cc + RIPE IPmap + RIPEstat/PeeringDB BGP** in parallel (`Wave 1` -> conditional `Wave 2` escalation) and populates `signals`, `routedPrefix`, `originAsn`, `discoveredLocation`, `confidenceOverride`, and `probeSources` on `LatencyVerification` (`AdjudicationReport`). See [ALGO.md](ALGO.md) for the full specification, live-verified quirks, and evidence fusion math. `home_page.dart` applies verdicts via `LocationGroup.copyWith`, re-runs `LocationConsensus.rank` + `summarize`, respects `confidenceOverride`, and keeps `ClusterMapCard` keys stable via `group.originIndex`.
+8. **Errors & Cancellation**: only surfaces `rateLimited` / `failed` when all adjudication planes fail simultaneously; cancels shared `http.Client` and guards state via `_verifySeq`.
 
 ### Required Tests (`test/ip_geo_test.dart`)
 - `ProviderProfiles`: Web set has 10 entries without `ip-api.com`; Android set has 11; `weightOf` for each high-trust name is `3.0`, unknown name `1.0`.

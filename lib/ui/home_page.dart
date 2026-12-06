@@ -7,8 +7,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart' as http;
 
 import '../models/geo_models.dart';
+import '../services/adjudication/multi_plane_adjudicator.dart';
 import '../services/ip_geo_service.dart';
-import '../services/latency_verifier.dart';
 import '../services/location_consensus.dart';
 import 'responsive.dart';
 import 'widgets/cluster_map_card.dart';
@@ -281,7 +281,14 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
       return;
     }
 
-    if (LocationConsensus.hasConflict(res.locationGroups)) {
+    final needsAdjudication = LocationConsensus.hasConflict(res.locationGroups) ||
+        (res.locationGroups.length >= 2 &&
+            LocationConsensus.confidence(
+                  res.locationGroups,
+                  verified: false,
+                ) ==
+                ConsensusConfidence.low);
+    if (needsAdjudication) {
       unawaited(
         _triggerLatencyVerification(
           res.detectedIp,
@@ -368,7 +375,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
       if (widget.latencyVerifyFn != null) {
         verification = await widget.latencyVerifyFn!(ip, groups);
       } else {
-        verification = await const LatencyVerifier().verify(
+        verification = await const MultiPlaneAdjudicator().adjudicate(
           ip,
           groups,
           client: verifyClient,
@@ -825,13 +832,14 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
         result.locationGroups.any((g) => g.verdict == ClusterVerdict.verified);
     final isLikely = result.verification?.outcome == LatencyOutcome.likely ||
         result.locationGroups.any((g) => g.verdict == ClusterVerdict.likely);
-    final confidence = hasGroups
+    final baseConfidence = hasGroups
         ? LocationConsensus.confidence(
             result.locationGroups,
             verified: isVerified,
             likely: isLikely,
           )
         : null;
+    final confidence = result.verification?.confidenceOverride ?? baseConfidence;
     final canShowLatencyRow = result.isComplete &&
         hasGroups &&
         IpGeoService.isValidIp(result.detectedIp) &&

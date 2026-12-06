@@ -148,22 +148,23 @@ Leased and re-homed IP blocks (e.g., `108.165.201.139`: ARIN-registered US block
   | Low | `#DC2626` | Unresolved conflict (top clusters `> 500 km` apart, neither `verified` nor `likely`) or weighted share `< 0.5` |
   Semantics label: `Confidence: high|medium|low`.
 
-### 7.3 Latency Verification States
-Verification only runs **after Stage 3 (settled)**, so it never delays first paint. Behind the scenes it runs a quiet 4-stage probe cascade (`ICMP ping → TCP 443 → TCP 80 → traceroute`) stopping as soon as usable replies arrive (no protocol names are shown in user-facing UI text). It appears as a single compact status row (`28px`, `12px` text) at the bottom of the **Geo Consensus card**:
+### 7.3 Latency Verification & Multi-Plane Adjudication States
+Verification runs **after Stage 3 (settled)**, so it never delays first paint. Behind the scenes `MultiPlaneAdjudicator` fires four independent planes concurrently (`Wave 1`: Globalping ICMP + Check-Host.cc worldwide ping + RIPE IPmap + RIPEstat/PeeringDB BGP) and escalates in parallel (`Wave 2`: TCP 443 -> TCP 80 -> Traceroute/MTR) only when pings fail. The **Geo Consensus card** footer (`>= 28px`) shows a concise primary status line, subtle source chips (`Globalping`, `Check-Host`, `RIPE IPmap`, `RIS BGP`) when multi-plane evidence contributed, and an optional `Details -> Hide` toggle:
 
 | State | Row content | Visual |
 | :--- | :--- | :--- |
-| Not needed (no conflict) | Footer hidden completely (no divider, no manual button) | — |
+| Not needed (single cluster / no conflict) | Footer hidden completely (no divider, no manual button) | — |
 | Verifying | `Verifying by latency…` | Shimmer pill (reuse skeleton shimmer gradient), no spinner |
 | Verified | `✓ Verified · Tokyo probe 7.7 ms` | `#16A34A` check icon + text `#166534` |
 | Conflict resolved | `✓ Verified · Tokyo probe 7.7 ms · 1 cluster ruled out` | same as Verified |
-| Likely (relative winner) | `Likely · Dallas probe 38.0 ms` | `Icons.speed` (`14px`, `#D97706`) + text `#92400E` (`12px`, `FontWeight.w500`) |
+| Unlisted location discovered | `Probes locate near Frankfurt am Main, Germany (2.0 ms) — DBs may be stale` | `#F0FDFA` inset banner when all DB clusters are ruled out by physics |
+| Likely (relative or multi-plane winner) | `Likely · Dallas probe 38.0 ms` or `Likely · Check-Host + RIPE IPmap + RIS BGP` | `Icons.speed` (`14px`, `#D97706`) + text `#92400E` (`12px`, `FontWeight.w500`) |
 | Anycast | `Anycast · location varies by viewer` | `Icons.hub_outlined`, `#0F766E` |
 | Unverifiable | `Latency check inconclusive (ping blocked)` / `Latency check inconclusive` | `Icons.help_outline`, `#64748B` |
-| Rate limited / offline | `Latency check unavailable` + `Retry` text button | `#64748B` |
+| All planes rate limited / offline | `Latency check unavailable` + `Retry` text button | `#64748B` |
 
-- **Auto-trigger only** when the settled result has a **geographic conflict**: at least two clusters whose anchors are `> 500 km` apart. When clusters agree or lie within `500 km`, no latency verification is needed or shown.
-- **Animation**: state changes cross-fade with `AnimatedSwitcher` (`200 ms`); cluster cards re-order with no remount (keys unchanged).
+- **Auto-trigger** when the settled result has a **geographic conflict** (`> 500 km` apart) or low consensus confidence (`share < 50%` or tie). When clusters agree or lie within `500 km`, no verification is needed or shown.
+- **Animation & Details**: state changes cross-fade with `AnimatedSwitcher` (`200 ms`); tapping `Details` reveals the BGP prefix, origin ASN, and per-plane summaries inline inside a `#F8FAFC` inset without affecting Medium `IntrinsicHeight` alignment; cluster cards re-order with no remount (keys unchanged).
 
 ### 7.4 Cluster Card Badges
 Each `ClusterMapCard` header gains an optional trailing badge (`20px` height, `11px` text, `999px` radius):
