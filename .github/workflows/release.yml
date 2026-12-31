@@ -72,12 +72,20 @@ jobs:
       - name: Prepare Android release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         shell: bash
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
-            echo "ANDROID_KEYSTORE_PATH=${{ runner.temp }}/release-keystore.jks" >> "$GITHUB_ENV"
-          fi
+          # Refuse to publish debug-signed APKs: every signing secret is mandatory.
+          for v in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!v}" ]; then
+              echo "::error::Missing repository secret $v; refusing to build a debug-signed release."
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${{ runner.temp }}/release-keystore.jks"
+          echo "ANDROID_KEYSTORE_PATH=${{ runner.temp }}/release-keystore.jks" >> "$GITHUB_ENV"
 
       - name: Build Android Release APKs
         env:
@@ -107,6 +115,16 @@ jobs:
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-release.apk "dist/IPGeo-${TAG}.apk"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/IPGeo-${TAG}-arm64-v8a.apk"
+
+          APKSIGNER=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          for apk in dist/*.apk; do
+            CERTS=$("$APKSIGNER" verify --print-certs "$apk")
+            echo "$CERTS" | grep -E "certificate (DN|SHA-256)"
+            if echo "$CERTS" | grep -q "CN=Android Debug"; then
+              echo "::error::$apk is signed with the Android Debug key."
+              exit 1
+            fi
+          done
           (
             cd dist
             sha256sum "IPGeo-${TAG}.apk" > "IPGeo-${TAG}.apk.sha256"
