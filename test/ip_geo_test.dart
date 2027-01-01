@@ -5031,6 +5031,89 @@ void main() {
         closeTo(tester.getRect(asnFinder).height, 0.1),
       );
     });
+
+    testWidgets('9. Edge-to-edge overlay style and vertical insets (Compact & Expanded)', (tester) async {
+      expect(kLightSystemUiOverlayStyle.statusBarColor, const Color(0x00000000));
+      expect(
+        kLightSystemUiOverlayStyle.systemNavigationBarColor,
+        const Color(0x00000000),
+      );
+      expect(
+        kLightSystemUiOverlayStyle.systemNavigationBarDividerColor,
+        const Color(0x00000000),
+      );
+      expect(kLightSystemUiOverlayStyle.systemStatusBarContrastEnforced, isFalse);
+      expect(
+        kLightSystemUiOverlayStyle.systemNavigationBarContrastEnforced,
+        isFalse,
+      );
+
+      // Compact phone with notch status bar (44px) and gesture pill (28px)
+      useSurface(tester, const Size(412, 915));
+      tester.view.padding = const FakeViewPadding(top: 44, bottom: 28);
+      tester.view.viewPadding = const FakeViewPadding(top: 44, bottom: 28);
+
+      await tester.pumpWidget(
+        IpGeolocationApp(
+          splashDuration: Duration.zero,
+          tileProvider: _MemoryTestTileProvider(),
+          lookupFn: ({
+            String? customIp,
+            int lookupSeq = 0,
+            String? knownIpv4,
+            String? knownIpv6,
+          }) async =>
+              makeResponsiveResult(seq: lookupSeq),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final safeArea = tester.widget<SafeArea>(find.byType(SafeArea));
+      expect(safeArea.top, isFalse);
+      expect(safeArea.bottom, isFalse);
+      expect(safeArea.left, isTrue);
+      expect(safeArea.right, isTrue);
+
+      final scrollFinder = find.byType(SingleChildScrollView);
+      final scrollRect = tester.getRect(scrollFinder);
+      expect(scrollRect.top, 0.0);
+      expect(scrollRect.bottom, 915.0);
+
+      final scrollWidget = tester.widget<SingleChildScrollView>(scrollFinder);
+      expect(
+        scrollWidget.padding,
+        const EdgeInsets.fromLTRB(16, 16 + 44, 16, 16 + 28),
+      );
+      final refresh = tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+      expect(refresh.edgeOffset, 44.0);
+      expect(tester.getRect(find.text('IP Geolocation')).top, greaterThanOrEqualTo(60.0));
+
+      // Expanded viewport with vertical bars + landscape cutouts
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.padding = const FakeViewPadding(top: 32, bottom: 20, left: 40, right: 40);
+      tester.view.viewPadding = const FakeViewPadding(top: 32, bottom: 20, left: 40, right: 40);
+      await tester.pumpAndSettle();
+
+      final expandedContainer = find.descendant(
+        of: find.byType(SafeArea),
+        matching: find.byWidgetPredicate(
+          (w) => w is ConstrainedBox && w.constraints.maxWidth == 1280.0,
+        ),
+      );
+      final expRect = tester.getRect(expandedContainer);
+      expect(expRect.left, greaterThanOrEqualTo(40.0));
+      expect(expRect.right, lessThanOrEqualTo(1400.0));
+      expect(tester.getRect(find.text('IP Geolocation')).top, greaterThanOrEqualTo(56.0));
+
+      final insightScroll = tester.widget<SingleChildScrollView>(
+        find.byKey(const PageStorageKey<String>('pane:insight')),
+      );
+      final mapScroll = tester.widget<SingleChildScrollView>(
+        find.byKey(const PageStorageKey<String>('pane:map')),
+      );
+      expect(insightScroll.padding, const EdgeInsets.only(bottom: 44.0));
+      expect(mapScroll.padding, const EdgeInsets.only(bottom: 44.0));
+    });
   });
 }
 

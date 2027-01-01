@@ -13,8 +13,11 @@ const SystemUiOverlayStyle kLightSystemUiOverlayStyle = SystemUiOverlayStyle(
   statusBarColor: Color(0x00000000),
   statusBarIconBrightness: Brightness.dark,
   statusBarBrightness: Brightness.light,
-  systemNavigationBarColor: Color(0xFFF8FAFC),
+  systemStatusBarContrastEnforced: false,
+  systemNavigationBarColor: Color(0x00000000),
+  systemNavigationBarDividerColor: Color(0x00000000),
   systemNavigationBarIconBrightness: Brightness.dark,
+  systemNavigationBarContrastEnforced: false,
 );
 
 enum ClusterVerdict { unknown, verified, likely, plausible, ruledOut, anycast }

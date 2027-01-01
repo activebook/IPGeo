@@ -465,6 +465,8 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
                 )
               : SafeArea(
                   key: const ValueKey('home'),
+                  top: false,
+                  bottom: false,
                   child: LayoutBuilder(
                     builder: (context, constraints) {
                       final tier = layoutTierFor(
@@ -585,6 +587,48 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     final skeletonLayout = tier == LayoutTier.medium
         ? SkeletonLayout.mediumStacked
         : SkeletonLayout.stacked;
+    final insets = MediaQuery.paddingOf(context);
+    final scrollable = RefreshIndicator(
+      edgeOffset: insets.top,
+      color: const Color(0xFF0D9488),
+      backgroundColor: Colors.white,
+      onRefresh: () => _runLookup(customIp: _activeTargetIp),
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: EdgeInsets.fromLTRB(
+          metrics.outerPadding,
+          metrics.outerPadding + insets.top,
+          metrics.outerPadding,
+          metrics.outerPadding + insets.bottom,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildHeader(
+              isStreaming: isStreaming,
+              showSkeleton: showSkeleton,
+              result: result,
+            ),
+            if (_showSearch) ...[
+              const SizedBox(height: 10),
+              _buildSearchBar(),
+            ],
+            const SizedBox(height: 14),
+            if (showSkeleton)
+              SkeletonLoadingView(
+                key: const ValueKey('skeleton'),
+                layout: skeletonLayout,
+              )
+            else ...[
+              _buildMinimalSummary(result!, tier),
+              const SizedBox(height: 14),
+              _buildLocationCards(result, tier),
+            ],
+          ],
+        ),
+      ),
+    );
+
     return Align(
       alignment: Alignment.topCenter,
       child: ConstrainedBox(
@@ -594,40 +638,56 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
             minHeight: maxHeight,
           ),
           color: const Color(0xFFF8FAFC),
-          child: RefreshIndicator(
-            color: const Color(0xFF0D9488),
-            backgroundColor: Colors.white,
-            onRefresh: () => _runLookup(customIp: _activeTargetIp),
-            child: SingleChildScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.all(metrics.outerPadding),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  _buildHeader(
-                    isStreaming: isStreaming,
-                    showSkeleton: showSkeleton,
-                    result: result,
-                  ),
-                  if (_showSearch) ...[
-                    const SizedBox(height: 10),
-                    _buildSearchBar(),
+          child: (insets.top > 0 || insets.bottom > 0)
+              ? Stack(
+                  children: [
+                    scrollable,
+                    if (insets.top > 0)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        height: insets.top + 10,
+                        child: const IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color(0xE6F8FAFC),
+                                  Color(0x80F8FAFC),
+                                  Color(0x00F8FAFC),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (insets.bottom > 0)
+                      Positioned(
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        height: insets.bottom,
+                        child: const IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.bottomCenter,
+                                end: Alignment.topCenter,
+                                colors: [
+                                  Color(0xCCF8FAFC),
+                                  Color(0x00F8FAFC),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
-                  const SizedBox(height: 14),
-                  if (showSkeleton)
-                    SkeletonLoadingView(
-                      key: const ValueKey('skeleton'),
-                      layout: skeletonLayout,
-                    )
-                  else ...[
-                    _buildMinimalSummary(result!, tier),
-                    const SizedBox(height: 14),
-                    _buildLocationCards(result, tier),
-                  ],
-                ],
-              ),
-            ),
-          ),
+                )
+              : scrollable,
         ),
       ),
     );
@@ -640,8 +700,70 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
     required bool isStreaming,
     required LookupResult? result,
   }) {
+    final insets = MediaQuery.paddingOf(context);
     final unavailableCard =
         (!showSkeleton && result != null) ? _buildUnavailableCard(result) : null;
+
+    final panes = Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          width: TierMetrics.sidePaneWidth,
+          child: SingleChildScrollView(
+            key: const PageStorageKey<String>('pane:insight'),
+            controller: _insightScrollController,
+            padding: EdgeInsets.only(bottom: metrics.outerPadding + insets.bottom),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (_showSearch) ...[
+                  _buildSearchBar(),
+                  const SizedBox(height: 12),
+                ],
+                if (showSkeleton)
+                  const SkeletonLoadingView(
+                    key: ValueKey('skeleton-summary'),
+                    layout: SkeletonLayout.summaryOnly,
+                  )
+                else ...[
+                  _buildMinimalSummary(result!, LayoutTier.expanded),
+                  if (unavailableCard != null) ...[
+                    const SizedBox(height: 12),
+                    unavailableCard,
+                  ],
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(width: TierMetrics.paneGap),
+        Expanded(
+          child: RefreshIndicator(
+            color: const Color(0xFF0D9488),
+            backgroundColor: Colors.white,
+            onRefresh: () => _runLookup(customIp: _activeTargetIp),
+            child: SingleChildScrollView(
+              key: const PageStorageKey<String>('pane:map'),
+              controller: _mapScrollController,
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: EdgeInsets.only(
+                bottom: metrics.outerPadding + insets.bottom,
+              ),
+              child: showSkeleton
+                  ? const SkeletonLoadingView(
+                      key: ValueKey('skeleton-locations'),
+                      layout: SkeletonLayout.locationsOnly,
+                    )
+                  : _buildLocationCards(
+                      result!,
+                      LayoutTier.expanded,
+                      includeUnavailable: false,
+                    ),
+            ),
+          ),
+        ),
+      ],
+    );
 
     return Align(
       alignment: Alignment.topCenter,
@@ -652,7 +774,7 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
           color: const Color(0xFFF8FAFC),
           padding: EdgeInsets.fromLTRB(
             metrics.outerPadding,
-            metrics.outerPadding,
+            metrics.outerPadding + insets.top,
             metrics.outerPadding,
             0,
           ),
@@ -666,64 +788,33 @@ class _IpGeolocationHomePageState extends State<IpGeolocationHomePage> {
               ),
               const SizedBox(height: 14),
               Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(
-                      width: TierMetrics.sidePaneWidth,
-                      child: SingleChildScrollView(
-                        key: const PageStorageKey<String>('pane:insight'),
-                        controller: _insightScrollController,
-                        padding: EdgeInsets.only(bottom: metrics.outerPadding),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            if (_showSearch) ...[
-                              _buildSearchBar(),
-                              const SizedBox(height: 12),
-                            ],
-                            if (showSkeleton)
-                              const SkeletonLoadingView(
-                                key: ValueKey('skeleton-summary'),
-                                layout: SkeletonLayout.summaryOnly,
-                              )
-                            else ...[
-                              _buildMinimalSummary(result!, LayoutTier.expanded),
-                              if (unavailableCard != null) ...[
-                                const SizedBox(height: 12),
-                                unavailableCard,
-                              ],
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: TierMetrics.paneGap),
-                    Expanded(
-                      child: RefreshIndicator(
-                        color: const Color(0xFF0D9488),
-                        backgroundColor: Colors.white,
-                        onRefresh: () => _runLookup(customIp: _activeTargetIp),
-                        child: SingleChildScrollView(
-                          key: const PageStorageKey<String>('pane:map'),
-                          controller: _mapScrollController,
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: EdgeInsets.only(bottom: metrics.outerPadding),
-                          child: showSkeleton
-                              ? const SkeletonLoadingView(
-                                  key: ValueKey('skeleton-locations'),
-                                  layout: SkeletonLayout.locationsOnly,
-                                )
-                              : _buildLocationCards(
-                                  result!,
-                                  LayoutTier.expanded,
-                                  includeUnavailable: false,
+                child: insets.bottom > 0
+                    ? Stack(
+                        children: [
+                          panes,
+                          Positioned(
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            height: insets.bottom,
+                            child: const IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.bottomCenter,
+                                    end: Alignment.topCenter,
+                                    colors: [
+                                      Color(0xCCF8FAFC),
+                                      Color(0x00F8FAFC),
+                                    ],
+                                  ),
                                 ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : panes,
               ),
             ],
           ),

@@ -277,7 +277,7 @@ On desktop browsers and Android tablets the whole app was a `460px` phone column
 4. **Stable during streaming.** Ranked cluster cards stay in **one vertical list** at every tier (no grid), so streaming arrivals and verdict re-ordering never cause cards to jump across columns.
 
 ### 10.1 Tiers & Breakpoints
-Tier is picked from the **available width and height of the app body** (after `SafeArea`), not the device type:
+Tier is picked from the **available width and height of the app body** (inside horizontal `SafeArea`, with vertical edge-to-edge system-bar insets applied inside scrollables and header), not the device type:
 
 | Tier | Condition | Container | Outer padding | Typical devices |
 | :--- | :--- | :--- | :--- | :--- |

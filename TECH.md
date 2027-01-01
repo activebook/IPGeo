@@ -21,7 +21,7 @@ This document covers the technical architecture, data sources, consensus algorit
 ```text
 .
 ├── .github/workflows/
-│   ├── deploy.yml                   # CI tests + Flutter Web build/deploy to GitHub Pages + Android APK artifact
+│   ├── deploy.yml                   # CI tests + Flutter Web build/deploy to GitHub Pages
 │   └── release.yml                  # Tag-triggered (v*) Universal + arm64-v8a Android Release APKs -> GitHub Releases
 ├── android/                         # Android Gradle (Kotlin DSL), R8/ProGuard rules, signing config, adaptive icons
 ├── assets/images/app_icon.png       # Master app & splash icon asset
@@ -445,7 +445,7 @@ Design contract: DESIGN §10. **Hard rule: the Compact tier must produce the sam
      static TierMetrics of(LayoutTier tier);
    }
    ```
-   Tier is computed from the existing `LayoutBuilder` in `home_page.dart` (`Size(constraints.maxWidth, constraints.maxHeight)` inside `SafeArea`), **not** `MediaQuery`, so it reflects the real body size and is trivially testable.
+   Tier is computed from the existing `LayoutBuilder` in `home_page.dart` (`Size(constraints.maxWidth, constraints.maxHeight)` inside `SafeArea(top: false, bottom: false)`), **not** `MediaQuery`, so it reflects the real body width (minus horizontal cutouts) while top/bottom render edge-to-edge under transparent system bars. Vertical `MediaQuery.paddingOf(context)` insets are applied inside scrollables, header, and `RefreshIndicator.edgeOffset`, with subtle edge fade scrims when vertical insets are non-zero.
 
 2. **`home_page.dart` refactor** (behaviour-preserving extraction first, then branch):
    - Extract the header `Row` (icon, title, `_StreamingProgressPill`, Refresh, Search/Close) into `Widget _buildHeader({required bool isStreaming, required bool showSkeleton, LookupResult? result})`.
@@ -514,12 +514,11 @@ flutter build apk --release --split-per-abi --target-platform android-arm64
 
 ## 7. CI/CD Pipelines
 
-### Web Deployment & Build Verification (`.github/workflows/deploy.yml`)
+### Web Deployment (`.github/workflows/deploy.yml`)
 - Triggered on pushes to `main` (ignoring `**.md` and `LICENSE` doc-only commits) and `workflow_dispatch`.
-- Uses Node 24-ready actions (`actions/checkout@v7`, `actions/setup-java@v6`, `actions/upload-pages-artifact@v5`, `actions/deploy-pages@v5`, `actions/upload-artifact@v7`, `gradle/actions/setup-gradle@v6`).
+- Uses Node 24-ready actions (`actions/checkout@v7`, `actions/upload-pages-artifact@v5`, `actions/deploy-pages@v5`).
 - Runs `flutter analyze`, `flutter test`, and `flutter build web --release --base-href "/IPGeo/"`, publishing `build/web` to **GitHub Pages** (`https://activebook.github.io/IPGeo/`).
-- Builds an R8-minified Android release APK with Gradle caching and retry resilience.
 
 ### Android APK Releases (`.github/workflows/release.yml`)
-- Triggered automatically when pushing a version tag matching `v*` (e.g., `v1.0.5`), or manually via `workflow_dispatch`.
-- Resolves `build-name` and `build-number`, runs `flutter analyze` and `flutter test`, optionally configures release keystore signing from `ANDROID_KEYSTORE_*` GitHub Secrets, builds universal (`IPGeo-<tag>.apk`) and `arm64-v8a` (`IPGeo-<tag>-arm64-v8a.apk`) APKs with `.sha256` checksums, and publishes them to **GitHub Releases**.
+- Triggered automatically when pushing a version tag matching `v*` (e.g., `v1.0.15`), or manually via `workflow_dispatch`.
+- Resolves `build-name` and `build-number`, runs `flutter analyze` and `flutter test`, **requires** release keystore signing via `ANDROID_KEYSTORE_*` GitHub Secrets (refusing debug-signed builds), verifies the APK signing certificates with `apksigner`, builds universal (`IPGeo-<tag>.apk`) and `arm64-v8a` (`IPGeo-<tag>-arm64-v8a.apk`) APKs with `.sha256` checksums, and publishes them to **GitHub Releases**.

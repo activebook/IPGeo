@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart'
+    show SystemChrome, SystemUiMode, rootBundle;
 import 'package:flutter_map/flutter_map.dart';
 
 import 'models/geo_models.dart';
@@ -66,6 +67,8 @@ Future<void> _precacheAppIcon() async {
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  SystemChrome.setSystemUIOverlayStyle(kLightSystemUiOverlayStyle);
   await _precacheAppIcon();
   runApp(const IpGeolocationApp());
 }
